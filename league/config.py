@@ -43,7 +43,9 @@ SCHOOLS = ("ict", "range", "volume", "trend", "crowd", "lexx")
 MODEL = os.environ.get("LEAGUE_MODEL", "claude-sonnet-5-5")   # точный id: алиас мог бы смениться посреди сезона
 EFFORT = os.environ.get("LEAGUE_EFFORT", "high")
 import shutil as _sh
-CLAUDE_BIN = os.environ.get("LEAGUE_CLAUDE") or _sh.which("claude") or "claude"   # на Windows — полный путь к claude.exe/.cmd
+_CLAUDE_NATIVE = os.path.join(os.path.expanduser("~"), ".local", "bin", "claude.exe" if WIN else "claude")  # установщик claude.ai/install
+CLAUDE_BIN = (os.environ.get("LEAGUE_CLAUDE") or _sh.which("claude")
+              or (_CLAUDE_NATIVE if os.path.exists(_CLAUDE_NATIVE) else "claude"))
 TG_CONFIG = os.environ.get("LEAGUE_TG_CONFIG", r"C:\Users\serge\Claude\telegram\telegram.config.json")
 AGENT_TIMEOUT_S = 600
 AGENT_RETRIES = 1

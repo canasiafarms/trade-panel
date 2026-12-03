@@ -171,7 +171,8 @@ def call(snap, school, version=C.LEAGUE_VERSION, model=C.MODEL, effort=C.EFFORT,
     for attempt in range(C.AGENT_RETRIES + 1):
         try:
             p = subprocess.run(cmd, input=json.dumps(msg, ensure_ascii=False) + "\n", capture_output=True,
-                               text=True, encoding="utf-8", timeout=timeout)
+                               text=True, encoding="utf-8", timeout=timeout,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))   # без окна из Планировщика
             events = [json.loads(l) for l in p.stdout.splitlines() if l.strip().startswith("{")]
             res = [e for e in events if e.get("type") == "result"]
             if not res:
