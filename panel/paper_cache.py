@@ -42,7 +42,7 @@ def metrics(sym, out):
         with zipfile.ZipFile(fp) as z:
             parts.append(pd.read_csv(io.BytesIO(z.read(z.namelist()[0]))))
     f = pd.concat(parts, ignore_index=True)
-    lab = pd.to_datetime(f["create_time"], utc=True).astype("int64") // 10**6
+    lab = pd.to_datetime(f["create_time"], utc=True).dt.as_unit("ms").astype("int64")
     keep = {"sum_open_interest_value": "oi", "sum_open_interest": "oi_qty", "count_toptrader_long_short_ratio": "ls_top",
             "count_long_short_ratio": "ls_all", "sum_taker_long_short_vol_ratio": "taker_ls"}
     f = f.rename(columns=keep)[list(keep.values())].astype(float)

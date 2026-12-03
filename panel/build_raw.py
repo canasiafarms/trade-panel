@@ -87,7 +87,9 @@ def metrics(files):
         return None
     d = pd.concat(parts, ignore_index=True)
     t = pd.to_datetime(d["create_time"], utc=True, errors="coerce")
-    d = d.assign(t=t.astype("int64") // 10**6).dropna(subset=["t"]).sort_values("t").drop_duplicates("t", keep="last")
+    d, t = d[t.notna()], t[t.notna()]
+    # pandas 3: единица datetime бывает us/s, поэтому явный перевод в мс (иначе // 10**6 давал секунды и 45 строк на монету)
+    d = d.assign(t=t.dt.as_unit("ms").astype("int64")).sort_values("t").drop_duplicates("t", keep="last")
     # Метка времени в архиве метрик — момент снимка ИЛИ начало 5-мин окна (снимок на +5 мин); конвенция менялась
     # (paper/data.py, проверено 24.11.2026). Плюс 5 мин на публикацию. Консервативно: значение известно через 10 мин
     # после метки, и в час ts попадают только снимки, известные до ts + 1h.
