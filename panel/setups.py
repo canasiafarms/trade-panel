@@ -83,6 +83,9 @@ def main():
         d = d.merge(sn[["id", "f_btc_regime"]].rename(columns={"f_btc_regime": "regime_d4h"}), on="id", how="left")
         d.to_parquet(os.path.join(a.out, "setups.parquet"), index=False)
         meta["snapshot_cols"] = int(sn.shape[1] - 1)
+    zt = zone_touches(d)
+    zt.to_parquet(os.path.join(a.out, "setups_zones.parquet"), index=False)
+    meta["zones_rows"] = int(len(zt))
     with open(os.path.join(a.out, "meta.json"), "w") as f:
         json.dump(meta, f, ensure_ascii=False, indent=1, default=str)
     print(json.dumps(meta, ensure_ascii=False, default=str))
@@ -90,3 +93,67 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+# ---------------- касания зоны входа на 4h и D (заявка ветки стратегий 03.12, правила R01/R12 «нетронутый уровень») ----
+ZONE_DOC = """Зона Z = m_entry_zone (два числа), иначе [m_key_level, m_key_level]; расширение ±0.25·ATR(14) этого ТФ
+(в долях цены, последний закрытый бар). Касание = закрытый бар 4h/D, чей диапазон [low, high] пересекает расширенную
+зону; подряд идущие касающиеся бары = один эпизод. Эпизод, который идёт на последнем закрытом баре перед t_decision,
+— «текущий подход» (zt_now_*), в счёт касаний НЕ входит. Окно: 4h — 180 баров (30 дн.), D — 90 баров.
+Колонки: zt_n_{4h,D} — число прошлых эпизодов в окне (0 = нетронутая в окне), zt_last_ago_* / zt_first_ago_* —
+баров от конца последнего / начала первого прошлого эпизода до t_decision, zt_now_* — 1, если цена в зоне сейчас.
+Только закрытые бары: бар учитывается, если его закрытие <= t_decision."""
+ZONE_TF = {"4h": (4 * 3_600_000, 180), "D": (86_400_000, 90)}
+
+
+def _zone(row):
+    z = row["m_entry_zone"]
+    if isinstance(z, str) and z:
+        import re
+        nums = [float(x) for x in re.findall(r"[-+]?\d*\.?\d+(?:[eE][-+]?\d+)?", z.replace("np.float64", ""))]
+        if len(nums) >= 2:
+            return min(nums[:2]), max(nums[:2])
+    k = row["m_key_level"]
+    return (float(k), float(k)) if pd.notna(k) else (np.nan, np.nan)
+
+
+def zone_touches(d, parq=C.PARQ):
+    from . import features as FE
+    out = []
+    for sym, g in d.groupby("symbol", sort=False):
+        p = os.path.join(parq, "klines", f"{sym}.parquet")
+        if not os.path.exists(p):
+            continue
+        k = pd.read_parquet(p, columns=["ts", "o", "h", "l", "c"]).drop_duplicates("ts").sort_values("ts")
+        z = np.array([_zone(r) for _, r in g[["m_entry_zone", "m_key_level"]].iterrows()], float).reshape(-1, 2)
+        t = g["t_decision"].to_numpy(np.int64)
+        res = {"id": g["id"].to_numpy()}
+        for tf, (P, W) in ZONE_TF.items():
+            b = k.assign(b=k.ts // P * P).groupby("b").agg(h=("h", "max"), l=("l", "min"), c=("c", "last"))
+            bt = b.index.to_numpy(np.int64)
+            h, l, c = (b[x].to_numpy(float) for x in "hlc")
+            ap = FE.atr_pct(h, l, c, 14)
+            last = np.searchsorted(bt + P, t, side="right") - 1      # последний бар с закрытием <= t
+            n_, la, fa, now = (np.full(len(t), np.nan) for _ in range(4))
+            for i in range(len(t)):
+                j = last[i]
+                if j < 1 or not np.isfinite(z[i, 0]) or not np.isfinite(ap[j]):
+                    continue
+                tol = 0.25 * ap[j] * z[i, 1]
+                a0 = max(0, j - W + 1)
+                hit = (l[a0:j + 1] <= z[i, 1] + tol) & (h[a0:j + 1] >= z[i, 0] - tol)
+                now[i] = float(hit[-1])
+                if hit[-1]:                       # отрезать текущий эпизод
+                    k_ = len(hit) - 1
+                    while k_ >= 0 and hit[k_]:
+                        k_ -= 1
+                    hit = hit[:k_ + 1]
+                starts = np.where(hit & ~np.r_[False, hit[:-1]])[0]
+                ends = np.where(hit & ~np.r_[hit[1:], False])[0]
+                n_[i] = len(starts)
+                if len(starts):
+                    L = j - a0
+                    la[i], fa[i] = L - ends[-1], L - starts[0]
+            res.update({f"zt_n_{tf}": n_, f"zt_last_ago_{tf}": la, f"zt_first_ago_{tf}": fa, f"zt_now_{tf}": now})
+        out.append(pd.DataFrame(res))
+    return pd.concat(out, ignore_index=True)
