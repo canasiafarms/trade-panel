@@ -8,7 +8,7 @@ from scipy import stats
 from . import common as K
 from . import sim15 as Z
 from .rv1 import load_setups, Sym, holm, has15
-from .st1 import one, swing_beyond, HOLD
+from .st1 import one, one_fill, fill_start, swing_beyond, HOLD
 
 OUT = os.environ.get("OWN_OUT", "/mnt/project-files/reports/strategies-2026-12-03/out")
 PREREG = "/mnt/project-files/reports/strategies-2026-12-03/02-prereg-SR1-EQ1-RR1-v1.0.md"
@@ -22,10 +22,15 @@ def simulate(S):
             continue
         Y = Sym(sym)
         for r in g.itertuples():
-            j0 = int(np.searchsorted(Y.t, r.t_ms, side="right"))
-            if j0 >= len(Y.t) - 2:
+            # аудит 03.12 F1: путь от исполнения (e_ms), не от сигнала; неисполненные — сделки нет
+            if not (r.e_ms > 0 and r.avg_entry == r.avg_entry):
                 continue
             d, e, s0 = r.d, r.avg_entry, r.stop
+            lim = str(getattr(r, "entry_type", "limit")) != "market"
+            fs_ = fill_start(Y, r.e_ms, e, lim)
+            if fs_ is None:
+                continue
+            j0, kf = fs_
             dist = abs(e - s0)
             if not dist > 0:
                 continue
@@ -36,7 +41,7 @@ def simulate(S):
                 tg = t1 if k is None else e + d * k * dist
                 if tg != tg:
                     continue
-                x = one(Y, j0, d, e, s0, tg, HOLD)
+                x = one_fill(Y, j0, kf, d, e, s0, tg, HOLD, lim)
                 if x is None:
                     continue
                 px, jx, code, fs = x
@@ -44,9 +49,9 @@ def simulate(S):
                 rows.append(dict(base, var=v, R=Rn, R_g=Rg, cost_R=cR, win=int(code == 1), time_exit=int(code in (0, 2)),
                                  t_exit=int(Y.t[jx]), tgt_R=abs(tg - e) / dist))
             # вторичная ячейка: T3 при стопе S4 (за зоной снятия)
-            s4 = swing_beyond(Y, j0, d, s0, e)
+            s4 = swing_beyond(Y, kf if lim else j0, d, s0, e)
             d4 = abs(e - s4)
-            x = one(Y, j0, d, e, s4, e + d * 3 * d4, HOLD)
+            x = one_fill(Y, j0, kf, d, e, s4, e + d * 3 * d4, HOLD, lim)
             if x is not None and d4 > 0:
                 px, jx, code, fs = x
                 Rg, Rn, cR = Z.trade_R(d, e, s4, px, code, fs, True)

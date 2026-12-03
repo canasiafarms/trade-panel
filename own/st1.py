@@ -57,8 +57,36 @@ def one(Y, j0, d, e, st, tg, n=HOLD):
     return px, jx, code, fs
 
 
+BAR = 900_000
+
+
+def fill_start(Y, e_ms, e, limit):
+    """Аудит 03.12 (F2, правила Fable §5). entry_time = закрытие 15m-бара исполнения, т. е. Y.t[k] = e_ms —
+    первый живой бар после него. Возвращает (k, kf): k — первый бар пути, kf — бар исполнения (k − 1).
+    Цена входа обязана лежать внутри бара исполнения (лимитка) или быть его закрытием (рынок): иначе None."""
+    k = int(np.searchsorted(Y.t, e_ms, side="left"))
+    if k <= 0 or k >= len(Y.t) - 2 or Y.t[k] != e_ms:
+        return None
+    kf = k - 1
+    tol = 1e-6 * e
+    if limit:
+        if not (Y.l[kf] - tol <= e <= Y.h[kf] + tol):
+            return None
+    return k, kf
+
+
+def one_fill(Y, k, kf, d, e, st, tg, n=HOLD, limit=True):
+    """Бар исполнения лимиткой: стоп считается (касание стопа в баре исполнения = стоп), цель нет. Дальше — путь с k."""
+    if limit:
+        hit = Y.l[kf] <= st if d == 1 else Y.h[kf] >= st
+        if hit:
+            return st, kf, -1, 0.0
+    return one(Y, k, d, e, st, tg, n)
+
+
 def simulate(S, n=HOLD):
     rows = []
+    n_bad_fill = [0]
     for sym, g in S.groupby("symbol"):
         if not has15(sym):
             continue
@@ -66,20 +94,23 @@ def simulate(S, n=HOLD):
         for r in g.itertuples():
             if not (r.e_ms > 0 and r.avg_entry == r.avg_entry):          # не исполнена — сделки нет
                 continue
-            j0 = int(np.searchsorted(Y.t, r.e_ms, side="right"))       # проверка с бара после бара входа
-            if j0 >= len(Y.t) - 2:
-                continue
             d, e, s0 = r.d, r.avg_entry, r.stop
+            lim = str(getattr(r, "entry_type", "limit")) != "market"
+            fs_ = fill_start(Y, r.e_ms, e, lim)
+            if fs_ is None:
+                n_bad_fill[0] += 1
+                continue
+            j0, kf = fs_
             tg = r.target1 if hasattr(r, "target1") else np.nan
             dist = abs(e - s0)
             if not dist > 0:
                 continue
             stops = {"S1": s0, "S2": e - d * 2 * dist, "S3": e - d * 3 * dist,
-                     "S4": swing_beyond(Y, j0, d, s0, e), "S5": e * (1 - d * EM)}
+                     "S4": swing_beyond(Y, kf if lim else j0, d, s0, e), "S5": e * (1 - d * EM)}
             base = dict(id=r.id, kind=r.kind, strategy=r.strategy, fam=r.fam, symbol=sym, d=d, t=int(r.t_ms), e_ms=int(r.e_ms),
                         stop_pct=dist / e)
             for v, st in stops.items():
-                x = one(Y, j0, d, e, st, tg, n)
+                x = one_fill(Y, j0, kf, d, e, st, tg, n, lim)
                 if x is None:
                     continue
                 px, jx, code, fs = x
@@ -88,7 +119,7 @@ def simulate(S, n=HOLD):
                                  liq=0, risk_pct=abs(e - st) / e))
             # S6: без стопа, номинал = 1% / 8%, ликвидация при ходе −(1/LEV − MMR)
             liq = e * (1 - d * (1 / LEV - MMR))
-            x = one(Y, j0, d, e, liq, tg, n)
+            x = one_fill(Y, j0, kf, d, e, liq, tg, n, lim)
             if x is not None:
                 px, jx, code, fs = x
                 notional = RISK / EM
@@ -99,6 +130,7 @@ def simulate(S, n=HOLD):
                     pct = notional * (gross - Z.COST_SIDE - (Z.COST_MAKER if code == 1 else Z.COST_SIDE) - d * fs)
                 rows.append(dict(base, var="S6", pct=pct, pct_g=notional * d * (px / e - 1), code=code,
                                  t_exit=int(Y.t[jx]), liq=int(code == -1), risk_pct=EM))
+    print(f"simulate: пропущено из-за цены входа вне бара исполнения / нет бара: {n_bad_fill[0]}", flush=True)
     return pd.DataFrame(rows)
 
 
