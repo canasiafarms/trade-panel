@@ -8,6 +8,7 @@ from scipy import stats
 from . import common as K
 from . import sim15 as Z
 from .rv1 import load_setups, Sym, FAM, holm, has15
+from .ladder import parse_fills, ladder_trade
 
 OUT = os.environ.get("OWN_OUT", "/mnt/project-files/reports/strategies-2026-12-03/out")
 HOLD = 7 * 96                  # 7 дней (v1.0 [F: B5]); 72 ч — вторичное
@@ -84,14 +85,75 @@ def one_fill(Y, k, kf, d, e, st, tg, n=HOLD, limit=True):
     return one(Y, k, d, e, st, tg, n)
 
 
+LADDER = os.environ.get("OWN_LADDER", "1") == "1"
+LADDER_STATS = {}
+
+
+def _ladder_rows(Y, r, sym, n):
+    """Лимитки по ступеням (own/ladder.py). База стопов S2/S3/S5/S6 — плановая средняя всех ступеней (известна при
+    решении), риск варианта = Σ доля·|цена ступени − стоп| (если исполнятся все ступени). Возвращает строки,
+    [] (ни одной ступени не исполнено) или код ошибки (str)."""
+    steps = parse_fills(r.fills_detail)
+    if not any(s_["filled"] for s_ in steps):
+        return []
+    d, s0 = r.d, r.stop
+    qs = sum(s_["q"] for s_ in steps)
+    pbar = sum(s_["q"] * s_["p"] for s_ in steps) / qs
+    dist = abs(pbar - s0)
+    if not dist > 0 or any(d * (s_["p"] - s0) <= 0 for s_ in steps):
+        return "stop_inside_ladder"
+    tg = r.target1 if hasattr(r, "target1") else np.nan
+    f0 = min(s_["t"] for s_ in steps if s_["filled"] and s_["t"] is not None) if all(
+        s_["t"] is not None for s_ in steps if s_["filled"]) else None
+    if f0 is None:
+        return "no_time"
+    kf0 = int(np.searchsorted(Y.t, f0, side="left")) - 1
+    stops = {"S1": s0, "S2": pbar - d * 2 * dist, "S3": pbar - d * 3 * dist,
+             "S4": swing_beyond(Y, max(kf0, 0), d, s0, pbar), "S5": pbar * (1 - d * EM)}
+    base = dict(id=r.id, kind=r.kind, strategy=r.strategy, fam=r.fam, symbol=sym, d=d, t=int(r.t_ms), e_ms=int(f0),
+                stop_pct=dist / pbar, ladder=1)
+    out = []
+    for v, st in stops.items():
+        x = ladder_trade(Y, d, steps, st, tg, n, Z.COST_SIDE, Z.COST_MAKER)
+        if x is None:
+            return []
+        if x["bad"]:
+            return x["bad"]
+        out.append(dict(base, var=v, pct=RISK * x["R_net"], pct_g=RISK * x["R_g"], code=x["code"],
+                        t_exit=int(Y.t[x["j_exit"]]), liq=0, risk_pct=abs(pbar - st) / pbar, q_fill=x["q_filled"] / qs))
+    liq = pbar * (1 - d * (1 / LEV - MMR))
+    x = ladder_trade(Y, d, steps, liq, tg, n, Z.COST_SIDE, Z.COST_MAKER)
+    if x and not x["bad"]:
+        notional = RISK / EM
+        fq = x["q_filled"] / qs
+        if x["code"] == -1:
+            pct = -notional * fq / LEV - notional * fq * Z.COST_MAKER
+        else:
+            pct = notional * x["R_net"] * x["risk_plan"] / (qs * pbar)
+        out.append(dict(base, var="S6", pct=pct, pct_g=notional * x["R_g"] * x["risk_plan"] / (qs * pbar),
+                        code=x["code"], t_exit=int(Y.t[x["j_exit"]]), liq=int(x["code"] == -1), risk_pct=EM, q_fill=fq))
+    return out
+
+
 def simulate(S, n=HOLD):
     rows = []
     n_bad_fill = [0]
+    n_ladder = {"ok": 0, "bad": {}}
     for sym, g in S.groupby("symbol"):
         if not has15(sym):
             continue
         Y = Sym(sym)
         for r in g.itertuples():
+            lim0 = str(getattr(r, "entry_type", "limit")) != "market"
+            fd = getattr(r, "fills_detail", None)
+            if LADDER and lim0 and isinstance(fd, str) and fd:
+                out = _ladder_rows(Y, r, sym, n)
+                if isinstance(out, str):
+                    n_ladder["bad"][out] = n_ladder["bad"].get(out, 0) + 1
+                elif out:
+                    n_ladder["ok"] += 1
+                    rows += out
+                continue
             if not (r.e_ms > 0 and r.avg_entry == r.avg_entry):          # не исполнена — сделки нет
                 continue
             d, e, s0 = r.d, r.avg_entry, r.stop
@@ -130,7 +192,8 @@ def simulate(S, n=HOLD):
                     pct = notional * (gross - Z.COST_SIDE - (Z.COST_MAKER if code == 1 else Z.COST_SIDE) - d * fs)
                 rows.append(dict(base, var="S6", pct=pct, pct_g=notional * d * (px / e - 1), code=code,
                                  t_exit=int(Y.t[jx]), liq=int(code == -1), risk_pct=EM))
-    print(f"simulate: пропущено из-за цены входа вне бара исполнения / нет бара: {n_bad_fill[0]}", flush=True)
+    print(f"simulate: пропущено из-за цены входа вне бара исполнения / нет бара: {n_bad_fill[0]}; лесенка: {n_ladder}", flush=True)
+    LADDER_STATS.update(n_ladder)
     return pd.DataFrame(rows)
 
 
@@ -244,7 +307,8 @@ def run():
     os.makedirs(OUT, exist_ok=True)
     S = load_setups()                      # вселенная прогона панели (198 монет в P1), не prereg150 (v1.0 [F: B3])
     res, pv = {}, {}
-    for tag, n in (("main_7d", HOLD), ("sec_72h", HOLD2)):
+    tags = (("main_7d", HOLD), ("sec_72h", HOLD2)) if os.environ.get("OWN_ST1_SEC", "1") == "1" else (("main_7d", HOLD),)
+    for tag, n in tags:
         T = simulate(S, n)
         T.to_csv(os.path.join(OUT, f"st1_trades_{tag}.csv.gz"), index=False)
         sig, plc = T[T.kind != "placebo"], T[T.kind == "placebo"]
@@ -265,6 +329,7 @@ def run():
                             res[key][f"{v}_{nm}"] = pr[0]
                             pr[1].to_csv(os.path.join(OUT, f"st1_monthly_{key}_{v}_{nm}.csv"), index=False)
     res["holm_P1_setups"] = holm(pv)
+    res["ladder_stats"] = LADDER_STATS
     res["note"] = "E-T1 — отдельным прогоном t1.simulate_coin(stop_mode=S1..S6)"
     with open(os.path.join(OUT, "st1_result.json"), "w") as f:
         json.dump(res, f, ensure_ascii=False, indent=1, default=float)

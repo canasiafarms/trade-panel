@@ -34,9 +34,9 @@ def b3_vote():
 
 
 def load():
-    s = pq.read_table(f"{SET}/setups.parquet", columns=COLS).to_pandas()
+    s = pq.read_table(f"{SET}/setups", columns=COLS).to_pandas()
     s = s[s.kind.isin(["real", "rejected", "shadow_rr"])]
-    sn = pq.read_table(f"{SET}/setups_snapshot.parquet", columns=SNAP).to_pandas()
+    sn = pq.read_table(f"{SET}/snapshot", columns=SNAP).to_pandas()
     s = s.merge(sn, on="uid", how="left")
     s["date"] = pd.to_datetime(s.t_decision, unit="ms").dt.normalize()
     s["d"] = np.where(s.direction == "long", 1, -1)
