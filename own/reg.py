@@ -54,7 +54,7 @@ def nas_flags():
 def votes(shift_days=0):
     D = K.load_daily(["d_univ", "d_tradable", "d_btc_struct", "d_br_ema50", "d_fund_3d", "d_ls_acc", "d_ret_1d"])
     days = pd.Index(sorted(D["date"].unique()))
-    U = D[(D.d_univ == 1) & (D.d_tradable == 1)]
+    U = D[D.u_main == 1]
     B = D[D.sym == "BTCUSDT"].set_index("date")
     V = pd.DataFrame(index=days)
     V["V1"] = B["d_btc_struct"].reindex(days)
@@ -104,7 +104,7 @@ def _base(V):
                       "dy_tb_L_s10_t30_h5d", "dy_tb_S_s10_t30_h5d"])
     D = D.sort_values(["sym", "date"])
     D["fund_next"] = D.groupby("sym")["d_fund_1d"].shift(-1)       # funding дня входа (d+1), факт
-    U = D[(D.d_univ == 1) & (D.d_tradable == 1)].copy()
+    U = D[D.u_main == 1].copy()
     basket = U.groupby("date").agg(ret=("dy_ret_1d", "mean"), fund=("fund_next", "mean"))
     return U, basket.reindex(V.index)
 

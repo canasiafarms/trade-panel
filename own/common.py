@@ -20,16 +20,29 @@ def tradfi():
     return set(TRADFI) | {"PAXGUSDT", "XAUTUSDT", "USDCUSDT", "FDUSDUSDT", "TUSDUSDT", "BUSDUSDT"}
 
 
+UNIV = os.environ.get("OWN_UNIV", "top40")      # v1.0 §0.2: топ-40 основная; d_univ — вторичная (OWN_UNIV=d_univ)
+TOPN = 40
+
+
 def load_daily(cols, where_univ=False, crypto_only=True):
+    """Добавляет колонку u_main: 1 = основная вселенная v1.0 на дату (топ-40 по d_turnover_med30 среди торгуемых
+    крипто-монет с возрастом ≥ 90 дн., BTC включён в ранжирование; при OWN_UNIV=d_univ — фильтр проекта)."""
     names = pq.ParquetFile(DAILY).schema_arrow.names
     extra = ["d_tradfi"] if (crypto_only and "d_tradfi" in names) else []
+    extra += [c for c in ("d_univ", "d_tradable", "d_turnover_med30", "d_age_d") if c not in cols]
     cols = list(dict.fromkeys(["sym", "day"] + list(cols) + extra))
     t = pq.read_table(DAILY, columns=cols).to_pandas()
     if crypto_only:      # флаг панели d_tradfi (ANTUSDT крипта до 2024); запасной вариант — список paper/symbols.py
         t = t[t["d_tradfi"] != 1] if "d_tradfi" in t else t[~t["sym"].isin(tradfi())]
     t["date"] = pd.to_datetime(t["day"], unit="ms", utc=True).dt.tz_localize(None)
+    if UNIV == "d_univ":
+        t["u_main"] = ((t["d_univ"] == 1) & (t["d_tradable"] == 1)).astype("int8")
+    else:
+        ok = (t["d_tradable"] == 1) & (t["d_age_d"] >= 90) & t["d_turnover_med30"].notna()
+        rk = t["d_turnover_med30"].where(ok).groupby(t["date"]).rank(ascending=False, method="first")
+        t["u_main"] = (rk <= TOPN).astype("int8")
     if where_univ:
-        t = t[(t["d_univ"] == 1) & (t["d_tradable"] == 1)]
+        t = t[t["u_main"] == 1]
     return t
 
 
@@ -40,7 +53,7 @@ def period_of(dates):
 
 def week_key(dates):
     d = pd.to_datetime(dates)
-    iso = d.isocalendar()
+    iso = d.dt.isocalendar() if isinstance(d, pd.Series) else d.isocalendar()
     return (iso["year"].astype(int) * 100 + iso["week"].astype(int)).to_numpy()
 
 

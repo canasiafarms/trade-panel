@@ -48,7 +48,7 @@ def panel_base(F):
     V = votes()
     D = K.load_daily(["d_univ", "d_tradable", "dy_tb_L_s10_t30_h5d", "dy_tb_S_s10_t30_h5d"])
     D = D.merge(F[["sym", "date", "hot_L", "hot_S"]], on=["sym", "date"], how="left")
-    D = D[(D.d_univ == 1) & (D.d_tradable == 1)].copy()
+    D = D[D.u_main == 1].copy()
     D["regime"] = D.date.map(V["side_simple"]).fillna(0)
     D["per"] = K.period_of(D.date)
     D[["hot_L", "hot_S"]] = D[["hot_L", "hot_S"]].fillna(False).astype(bool)

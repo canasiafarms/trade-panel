@@ -26,7 +26,10 @@ def load():
     D["fund_fwd5"] = sum(f.shift(-k) for k in range(1, HORIZON + 1))
     D["p_ls_top"] = _pctl90(D, "d_ls_top_pos")
     D["p_fund3"] = _pctl90(D, "d_fund_3d")
-    U = D[(D.d_univ == 1) & (D.d_tradable == 1) & (D.d_dow == 0) & (D.sym != "BTCUSDT")].copy()
+    btc = D[D.sym == "BTCUSDT"].set_index("date")["dy_ret_5d"]
+    D["btc_ret5"] = D.date.map(btc)                       # для единицы 4 «альфа» (v1.0 [F: B4])
+    U = D[(D.u_main == 1) & (D.d_dow == 0) & (D.sym != "BTCUSDT")].copy()
+    U = U[U.groupby("date").sym.transform("size") >= 15]          # v1.0: недели с < 15 монетами пропускаются
     U["wk"] = K.week_key(U.date)
     U["per"] = K.period_of(U.date)
     U["btc_up"] = U.d_btc_ema50_dist > 0
@@ -34,16 +37,18 @@ def load():
 
 
 def week_stats(U, score, side, mask, name):
-    """score: больше = лучше в сторону side. Исходы: % после издержек и funding, %/ATR, R."""
+    """score: больше = лучше в сторону side. Исходы: % после издержек и funding, %/ATR, R, альфа (минус бета × BTC).
+    Решение v1.0: CS-1, CS-3 — y_pct и y_vol (t > 3) + IC (t > 2) + альфа того же знака; CS-2 — y_vol и y_alpha (t > 3)."""
     X = U[mask & U[score].notna()].copy()
     sg = 1 if side == "L" else -1
     X["y_pct"] = sg * X.dy_ret_5d - 2 * K.COST_SIDE - sg * X.fund_fwd5
     X["y_vol"] = X.y_pct / X.d_atr_pct
     X["y_R"] = X.dy_tb_L_s10_t30_h5d if side == "L" else X.dy_tb_S_s10_t30_h5d
+    X["y_alpha"] = sg * (X.dy_ret_5d - X.d_beta_btc_90d * X.btc_ret5) - 2 * K.COST_SIDE - sg * X.fund_fwd5
     X["q"] = X.groupby("wk")[score].transform(lambda s: pd.qcut(s.rank(method="first"), 5, labels=False)
                                                if len(s) >= 10 else np.nan)
     out = {"name": name, "n_rows": int(len(X)), "n_weeks": int(X.wk.nunique())}
-    for y in ("y_pct", "y_vol", "y_R"):
+    for y in ("y_pct", "y_vol", "y_R", "y_alpha"):
         W = X.dropna(subset=["q", y]).groupby(["wk", "q"])[y].mean().unstack()
         if W.shape[1] < 5:
             continue

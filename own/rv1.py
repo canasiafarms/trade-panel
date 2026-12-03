@@ -13,7 +13,8 @@ OUT = os.environ.get("OWN_OUT", "/mnt/project-files/reports/strategies-2026-12-0
 SETUPS = os.environ.get("OWN_SETUPS", "/mnt/project-files/data/panel/setups")
 FAM = {"ash": "L", "clarence": "L", "ob_nf_vgt2": "L", "ob_nf_vmax": "L", "storyline_v2": "L",
        "ict_fvg": "M", "ict_ote": "M", "pa_breakout": "M", "range": "M"}
-PRED_FLIP_SIGN = {"ash": -1, "clarence": -1, "ob_nf_vgt2": -1, "ob_nf_vmax": -1, "storyline_v2": -1,
+TYPE = {k: ("ob_nf" if k.startswith("ob_nf") else k) for k in FAM}   # v1.0 [F: B3]: vgt2 и vmax — один тип, 8 типов
+PRED_FLIP_SIGN = {"ash": -1, "clarence": -1, "ob_nf": -1, "storyline_v2": -1,
                   "ict_fvg": 1, "ict_ote": 1, "pa_breakout": 1, "range": 1}
 BAR = 900_000
 K_ACT, V_ACT = 1.5, 1.5
@@ -31,6 +32,7 @@ def load_setups():
     S["x_ms"] = (pd.to_datetime(S["exit_time"], unit="ms", utc=True) if np.issubdtype(S["exit_time"].dtype, np.number)
                  else pd.to_datetime(S["exit_time"], utc=True)).astype("int64") // 10 ** 6
     S["fam"] = S.strategy.map(FAM)
+    S["type"] = S.strategy.map(TYPE)
     S["d"] = np.where(S.direction == "long", 1, -1)
     return S[S.fam.notna()]
 
@@ -51,9 +53,10 @@ class Sym:
         return float(self.fr[m].sum())
 
 
-def _trade(Y, j_from, d, e, st, n=HOLD, market=True, tgt_r=TGT_R):
+def _trade(Y, j_from, d, e, st, n=HOLD, market=True, tgt_r=TGT_R, tg=None):
     risk = abs(e - st)
-    tg = e + d * tgt_r * risk
+    if tg is None:
+        tg = e + d * tgt_r * risk
     px, jx, code = Z.run_trade(Y.o, Y.h, Y.l, Y.c, j_from, n, d, e, st, tg)
     if np.isnan(px):
         return None
@@ -87,10 +90,11 @@ def events(S):
                 continue
             d, E, S0 = r.d, r.avg_entry, r.stop
             a_prev = Y.atr[j - 1]
-            ev = dict(id=r.id, kind=r.kind, strategy=r.strategy, fam=r.fam, symbol=sym, d=d, t_stop=int(Y.t[j]),
-                      regime=getattr(r, "regime_d4h", np.nan))
+            ev = dict(id=r.id, kind=r.kind, strategy=r.strategy, type=r.type, fam=r.fam, symbol=sym, d=d,
+                      t_stop=int(Y.t[j]), regime=getattr(r, "regime_d4h", np.nan), stop_pct=abs(E - S0) / E)
+            tg1 = getattr(r, "target1", np.nan)
             # A2 повторный вход после возврата за уровень стопа
-            a2 = None
+            a2, a2b = None, None
             for k in range(j + 1, min(j + 1 + REENTRY_WIN, len(Y.t) - 1)):
                 if (d == 1 and Y.c[k] > S0) or (d == -1 and Y.c[k] < S0):
                     ext = Y.l[j:k + 1].min() if d == 1 else Y.h[j:k + 1].max()
@@ -99,9 +103,16 @@ def events(S):
                     if (e - st) * d <= 0:
                         break
                     cr = 2 * Z.COST_SIDE * e / abs(e - st)
-                    a2 = {"skip": 1} if cr > COST_SKIP_R else _trade(Y, k + 1, d, e, st)
+                    if cr > COST_SKIP_R:
+                        a2 = a2b = {"skip": 1}
+                    else:
+                        # основное v1.0: цель — первая цель исходного сетапа в цене; уже пройдена ценой входа → 0
+                        if tg1 == tg1 and (tg1 - e) * d > 0:
+                            a2 = _trade(Y, k + 1, d, e, st, tg=tg1)
+                        a2b = _trade(Y, k + 1, d, e, st)                    # вторичное: 2R
                     break
             ev["A2"] = a2
+            ev["A2_2R"] = a2b
             # A3 переворот при активном баре стопа
             rng = Y.h[j] - Y.l[j]
             active = (rng >= K_ACT * a_prev) and (Y.v[j] >= V_ACT * Y.vs[j - 1]) and \
@@ -180,7 +191,7 @@ def _flat(E, key):
     rows = []
     for e in E:
         x = e.get(key)
-        base = {k: e[k] for k in ("id", "kind", "strategy", "fam", "symbol", "d", "t_stop", "regime")}
+        base = {k: e[k] for k in ("id", "kind", "strategy", "type", "fam", "symbol", "d", "t_stop", "regime", "stop_pct")}
         if x is None:
             rows.append(dict(base, executed=0, skip=0, R=0.0, R_g=0.0, cost_R=np.nan))
         elif x.get("skip"):
@@ -210,6 +221,41 @@ def cell(F, sig_kinds=("real", "rejected", "shadow_rr")):
     return out
 
 
+def _atr_tercile(sig):
+    """Треть процентиля d_atr_pct монеты за 365 прошлых дней на последний закрытый день до сигнала."""
+    D = K.load_daily(["d_atr_pct"], crypto_only=False).sort_values(["sym", "date"])
+    D["p"] = D.groupby("sym")["d_atr_pct"].transform(lambda s: s.rolling(365, min_periods=90).rank(pct=True))
+    D["k"] = np.clip((D.p * 3).fillna(-1).astype(int), -1, 2)
+    m = D.set_index(["sym", "date"])["k"]
+    key = list(zip(sig.symbol, sig.date.dt.normalize() - pd.Timedelta(days=1)))
+    return pd.Series(m.reindex(key).to_numpy(), index=sig.index).fillna(-1).astype(int)
+
+
+def m_minus_l(F):
+    """Контраст «M − L» по перевороту до издержек на исполненных (P1): в R (t_main) и в % цены (R_g × стоп%),
+    и внутри каждой трети размера стопа (v1.0 [F: B3]: проверка эффекта единиц)."""
+    X = F[(F.executed == 1) & (F.per == "P1") & F.kind.isin(["real", "rejected", "shadow_rr"])].copy()
+    X["pct_g"] = X.R_g * X.stop_pct
+    X["st3"] = pd.qcut(X.stop_pct.rank(method="first"), 3, labels=False) if len(X) >= 3 else 0
+    out = {}
+
+    def contrast(g, y):
+        dm = g[g.fam == "M"].groupby("day")[y].mean()
+        dl = g[g.fam == "L"].groupby("day")[y].mean()
+        j = pd.concat([dm.rename("m"), dl.rename("l")], axis=1).dropna()
+        m, n, sd, t = K.block_t((j.m - j.l).to_numpy(), j.index.to_numpy(), lag=7)
+        return dict(diff=m, t_main=t, n_days=n)
+    out["R_gross"] = contrast(X, "R_g")
+    out["pct_price_gross"] = contrast(X, "pct_g")
+    out["by_stop_tercile"] = {str(int(k)): dict(R_gross=contrast(g, "R_g"), pct_price_gross=contrast(g, "pct_g"),
+                                                stop_pct_med=float(g.stop_pct.median()))
+                              for k, g in X.groupby("st3")}
+    out["pass"] = bool(out["R_gross"]["diff"] >= 0.10 and (out["R_gross"]["t_main"] or 0) > 3
+                       and out["pct_price_gross"]["diff"] > 0
+                       and all(v["R_gross"]["diff"] > 0 for v in out["by_stop_tercile"].values()))
+    return out
+
+
 def holm(pvals, alpha=0.05):
     items = sorted(pvals.items(), key=lambda kv: kv[1])
     m, res, ok = len(items), {}, True
@@ -223,12 +269,13 @@ def holm(pvals, alpha=0.05):
 def run():
     assert os.path.exists("/mnt/project-files/reports/strategies-2026-12-03/00-prereg-v1.0.md"), "запись не заморожена"
     os.makedirs(OUT, exist_ok=True)
-    S = load_setups()
-    if "in_prereg150" in S:
+    S = load_setups()            # основная вселенная — монеты прогона панели (v1.0 [F: B3])
+    if os.environ.get("OWN_RV1_UNIV") == "prereg150" and "in_prereg150" in S:
         S = S[S.in_prereg150 == 1]
     E = events(S)
     res, pv = {}, {}
-    for act in ("A2", "A3", "B_flip", "B_reentry"):
+    Fb = {}
+    for act in ("A2", "A2_2R", "A3", "B_flip", "B_reentry"):
         F = _flat(E, act)
         F.to_csv(os.path.join(OUT, f"rv1_{act}.csv.gz"), index=False)
         for fam in ("L", "M"):
@@ -237,44 +284,52 @@ def run():
                 t = res[f"{act}_{fam}"]["P1"]["t_exec"]
                 pv[f"{act}_{fam}"] = float(1 - stats.norm.cdf(t)) if t == t else 1.0
         if act.startswith("B_"):
-            res[f"{act}_by_type"] = {st: cell(F[F.strategy == st]) for st in FAM}
+            res[f"{act}_by_type"] = {st: cell(F[F.type == st]) for st in PRED_FLIP_SIGN}
+            Fb[act] = F
     # A4 пауза: сигналы с входом ≤ 60 мин после стопа той же монеты против остальных (семейство × режим)
     sig = S[S.kind.isin(["real", "rejected", "shadow_rr"])].copy()
-    stops = sig[sig.exit_reason.astype(str).str.contains("stop")].groupby("symbol")["x_ms"].apply(np.sort).to_dict()
-
-    def after_stop(r):
-        st = stops.get(r.symbol)
-        if st is None:
-            return False
-        p = np.searchsorted(st, r.t_ms, side="right") - 1
-        return p >= 0 and 0 < r.t_ms - st[p] <= PAUSE_MS
-    sig["after"] = [after_stop(r) for r in sig.itertuples()]
     sig["date"] = pd.to_datetime(sig.t_ms, unit="ms")
     sig["per"] = K.period_of(sig.date)
+    sig["atr3"] = _atr_tercile(sig)                     # v1.0 [F: B3]: та же треть ATR-процентиля монеты
     rc = "regime_d4h" if "regime_d4h" in sig else "btc_d_trend"
-    for fam in ("L", "M"):
-        g = sig[sig.fam == fam]
-        base = g[~g.after].groupby(["per", rc])["R"].mean().rename("base")
-        h = g[g.after].join(base, on=["per", rc])
-        h["ex"] = h.R - h.base
-        r = {}
-        for nm in ("P1", "P2"):
-            hh = h[h.per == nm]
-            m, n, sd, t = K.block_t(hh.ex, hh.date.dt.normalize(), lag=7)
-            r[nm] = dict(n=int(len(hh)), excess_R=m, t_day=t, mde=K.mde(sd, n) if n > 2 else None)
-        res[f"A4_{fam}"] = r
-        t = r["P1"]["t_day"]
-        pv[f"A4_{fam}"] = float(stats.norm.cdf(t)) if t == t else 1.0          # гипотеза: хуже (t < 0)
+    for src, kinds in (("", ("real", "rejected", "shadow_rr")), ("_after_placebo_stop", ("placebo",))):
+        st_src = S[S.kind.isin(kinds) & S.exit_reason.astype(str).str.contains("stop")]
+        stops = st_src.groupby("symbol")["x_ms"].apply(np.sort).to_dict()
+
+        def after_stop(r):
+            st = stops.get(r.symbol)
+            if st is None:
+                return False
+            p = np.searchsorted(st, r.t_ms, side="right") - 1
+            return p >= 0 and 0 < r.t_ms - st[p] <= PAUSE_MS
+        sig["after"] = [after_stop(r) for r in sig.itertuples()]
+        for fam in ("L", "M"):
+            g = sig[sig.fam == fam]
+            keys = ["per", rc, "atr3"]
+            base = g[~g.after].groupby(keys)["R"].mean().rename("base")
+            h = g[g.after].join(base, on=keys)
+            h["ex"] = h.R - h.base
+            r = {}
+            for nm in ("P1", "P2"):
+                hh = h[(h.per == nm) & h.ex.notna()]
+                m, n, sd, t = K.block_t(hh.ex, hh.date.dt.normalize(), lag=7)
+                r[nm] = dict(n=int(len(hh)), excess_R=m, t_day=t, mde=K.mde(sd, n) if n > 2 else None)
+            res[f"A4{src}_{fam}"] = r
+            if not src:
+                t = r["P1"]["t_day"]
+                pv[f"A4_{fam}"] = float(stats.norm.cdf(t)) if t == t else 1.0      # гипотеза: хуже (t < 0)
     res["holm_P1"] = holm(pv)
     C = control_a3(S)
     if len(C):
         C["day"] = pd.to_datetime(C.t, unit="ms").dt.normalize()
         m, n, sd, t = K.block_t(C.R, C.day, lag=7)
         res["A3_control_P1"] = dict(n=int(len(C)), per_exec=m, t=t, per_exec_gross=float(C.R_g.mean()))
-    # часть Б: совпадение знаков переворота до издержек
+    # часть Б: совпадение знаков переворота до издержек (8 типов, порог 7 из 8) и контраст M − L
     agree = {st: (np.sign(res["B_flip_by_type"][st]["P1"]["per_exec_gross"]) == PRED_FLIP_SIGN[st])
-             for st in FAM if res["B_flip_by_type"][st]["P1"]["executed"] > 0}
-    res["B_sign_agree"] = dict(n_agree=int(sum(agree.values())), of=len(agree), detail={k: bool(v) for k, v in agree.items()})
+             for st in PRED_FLIP_SIGN if res["B_flip_by_type"][st]["P1"]["executed"] > 0}
+    res["B_sign_agree"] = dict(n_agree=int(sum(agree.values())), of=len(agree), need=7,
+                               detail={k: bool(v) for k, v in agree.items()})
+    res["B_flip_M_minus_L"] = m_minus_l(Fb["B_flip"])
     with open(os.path.join(OUT, "rv1_result.json"), "w") as f:
         json.dump(res, f, ensure_ascii=False, indent=1, default=float)
     print(json.dumps(res, ensure_ascii=False, indent=1, default=float))
