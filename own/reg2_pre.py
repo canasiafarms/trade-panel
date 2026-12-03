@@ -23,6 +23,19 @@ def _px_overlap(A, B):
     return (hi - lo) / w if w > 0 else 0.0
 
 
+def _confirmed_at(A, t):
+    return A["status"] == "confirmed"      # снимок active_at уже несёт статус на баре t
+
+
+def _is_dup(A, B):
+    """Условие Fable (а), 03.12 15:07Z: дубль только при ширине узкого ≥ 50% ширины широкого и пересечении по цене
+    ≥ 50% ширины узкого. Иначе узкий — вложенный диапазон другого уровня, дублем не считается."""
+    wa, wb = A["top"] - A["bot"], B["top"] - B["bot"]
+    if wa <= 0 or wb <= 0:
+        return False
+    return min(wa, wb) / max(wa, wb) >= 0.5 and _px_overlap(A, B) >= 0.5
+
+
 def b4_series(b, P=RL.DEFAULT, edge=None, dedupe=False, max_width=None):
     """dedupe (правка 1 после графиков, 06 §«Правки»): дубль = более ранний действующий диапазон, пересекающийся
     с главным больше чем на 50% по цене (от более узкого); тогда берётся более ранний. Причинная форма правила
@@ -33,26 +46,34 @@ def b4_series(b, P=RL.DEFAULT, edge=None, dedupe=False, max_width=None):
     if max_width is not None:
         R = [r for r in R if r["top"] / r["bot"] - 1 <= max_width]
     n = len(c)
-    vote = np.zeros(n, int); inside = np.zeros(n, bool); conf = np.zeros(n, bool)
+    vote = np.zeros(n, int); inside = np.zeros(n, bool); conf = np.zeros(n, bool); main_tf = np.full(n, -1)
     for t in range(n):
         S = RL.main_range(R, t)
         if S is None:
             continue
         if dedupe:
-            dups = [A for A in RL.active_at(R, t) if A["t_form"] < S["t_form"] and _px_overlap(A, S) > 0.5]
-            if dups:
-                S = min(dups, key=lambda A: A["t_form"])
-        inside[t] = True
-        if S["status"] != "confirmed":
-            continue
+            # условие Fable (б): главный = самый ранний действующий ПОДТВЕРЖДЁННЫЙ среди S и его дублей на баре t;
+            # трети по его границам; подтверждённого нет — голос 0
+            grp = [S] + [A for A in RL.active_at(R, t)
+                         if (A["t_form"], A["bot"], A["top"]) != (S["t_form"], S["bot"], S["top"]) and _is_dup(A, S)]
+            confd = [A for A in grp if _confirmed_at(A, t)]
+            inside[t] = True
+            if not confd:
+                continue
+            S = min(confd, key=lambda A: A["t_form"])
+        else:
+            inside[t] = True
+            if S["status"] != "confirmed":
+                continue
         conf[t] = True
+        main_tf[t] = S["t_form"]
         pos = (c[t] - S["bot"]) / (S["top"] - S["bot"])
         lo, hi = (1 / 3, 2 / 3) if edge is None else (edge, 1 - edge)
         if 0 <= pos <= lo:
             vote[t] = 1
         elif hi <= pos <= 1:
             vote[t] = -1
-    return R, pd.DataFrame(dict(vote=vote, inside=inside, conf=conf), index=b.index)
+    return R, pd.DataFrame(dict(vote=vote, inside=inside, conf=conf, main_tf=main_tf), index=b.index)
 
 
 def summarize(R, S, b, bar_h):
@@ -165,4 +186,53 @@ def shares(votes):
             x = v[(v.index >= pd.Timestamp(a)) & (v.index <= pd.Timestamp(z))]
             r[per] = dict(nonzero=float((x != 0).mean()), plus=float((x == 1).mean()), minus=float((x == -1).mean()), n=int(len(x)))
         res[nm] = r
+    return res
+
+
+def charts_main(R, S, b, n=10, seed=11):
+    """Условие Fable (г): 10 случайных ГЛАВНЫХ подтверждённых диапазонов после правки (выбор по случайному бару с голосом
+    подтверждённого), цена от формирования диапазона до этого бара; видно, не устаревший ли он."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    rng = np.random.default_rng(seed)
+    d = f"{OUT}/reg2_b4_dedupe_charts"
+    os.makedirs(d, exist_ok=True)
+    mt = S.main_tf.to_numpy()
+    forms = np.unique(mt[S.conf.to_numpy()])
+    forms = rng.choice(forms, min(n, len(forms)), replace=False)       # 10 разных главных диапазонов
+    picks = sorted(int(rng.choice(np.flatnonzero(mt == f))) for f in forms)
+    byform = {r["t_form"]: r for r in R}
+    out = []
+    for j, t in enumerate(picks):
+        r = byform[int(S.main_tf.iloc[t])]
+        a = max(0, r["t_form"] - 30)
+        w = b.iloc[a:t + 1]
+        fig, ax = plt.subplots(figsize=(9, 3.5))
+        ax.plot(w.index, w.c, lw=0.8, color="k")
+        ax.fill_between(w.index, w.l, w.h, color="gray", alpha=0.25)
+        ax.axhline(r["top"], color="#e76f51", lw=0.8); ax.axhline(r["bot"], color="#2a9d8f", lw=0.8)
+        ax.axvline(b.index[r["t_form"]], ls="--", color="gray", lw=0.6)
+        age_d = (t - r["t_form"]) * 4 / 24
+        ax.set_title(f"B4 главный: {b.index[r['t_form']].date()}…{b.index[t]} возраст {age_d:.0f} дн., "
+                     f"{r['bot']:.0f}–{r['top']:.0f} ({100 * (r['top'] / r['bot'] - 1):.1f}%), голос {S.vote.iloc[t]}")
+        fn = f"{d}/b4d_{j:02d}.png"
+        fig.savefig(fn, dpi=80, bbox_inches="tight"); plt.close(fig)
+        out.append(dict(file=os.path.basename(fn), t=str(b.index[t]), t_form=str(b.index[r["t_form"]]), age_d=age_d,
+                        bot=r["bot"], top=r["top"], vote=int(S.vote.iloc[t])))
+    return out
+
+
+def truncation_test(b, n=20, seed=3, P=RL.DEFAULT):
+    """Условие Fable (в): голоса B4 с dedupe на истории, обрезанной в n случайных точках, совпадают с полными до точки
+    обрезки — все до одного."""
+    rng = np.random.default_rng(seed)
+    _, full = b4_series(b, P, dedupe=True)
+    pts = sorted(rng.integers(len(b) // 10, len(b) - 1, size=n))
+    res = []
+    for p in pts:
+        _, part = b4_series(b.iloc[:p + 1], P, dedupe=True)
+        a, z = full.iloc[:p + 1], part
+        bad = int((a.vote.to_numpy() != z.vote.to_numpy()).sum() + (a.conf.to_numpy() != z.conf.to_numpy()).sum())
+        res.append(dict(cut=str(b.index[p]), n_bars=int(p + 1), mismatches=bad))
     return res
