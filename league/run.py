@@ -26,6 +26,16 @@ def log_to(path):
     return log
 
 
+def write_daily(db, log, test=False):
+    """Дневной блок для вечернего отчёта (только агрегаты и закрытые сделки); ошибка здесь не ломает слот."""
+    try:
+        from . import daily
+        p = daily.write(db, os.path.join(C.ROOT, "daily_test" if test else "daily"), evening_file=not test)
+        log(f"дневной блок: {p}")
+    except Exception as e:
+        log(f"дневной блок: ошибка {e}")
+
+
 def slot_of(t_ms):
     return t_ms // (4 * H) * (4 * H)
 
@@ -168,10 +178,12 @@ def main(argv=None):
                 log(f"расход: ошибка {e}")
             score.resolve(con, src, log=log)
             score.moves(con, src)
+            write_daily(db, log, test=a.test)
         elif a.cmd == "score":
             con = journal.connect(db)
             score.resolve(con, src, log=log)
             score.moves(con, src)
+            write_daily(db, log, test=a.test)
         elif a.cmd == "report":
             from . import report
             path, tg_text = report.main(db, log=log)
