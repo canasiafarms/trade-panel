@@ -30,6 +30,9 @@ def load_setups():
     fs = [f] if os.path.exists(f) else sorted(x for x in glob.glob(os.path.join(SETUPS, "*.parquet")) if "snapshot" not in x)
     S = pd.concat([pd.read_parquet(x) for x in fs], ignore_index=True)
     S = S[S["kind"].isin(["real", "rejected", "shadow_rr", "placebo"])]
+    if "uid" in S:                       # id движка не уникален (190 случаев в A), ключ — uid ветки панели
+        S["id_engine"] = S["id"]
+        S["id"] = S["uid"]
     if "stop_original" in S:
         S["stop"] = S["stop_original"]
     # время в мс: t_decision (закрытие сигнального 15m бара); у pandas ≥ 2 to_datetime может дать секунды, поэтому as_unit
