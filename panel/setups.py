@@ -63,36 +63,51 @@ def snapshot(d):
 
 
 def main():
+    """По кускам (реестр всех прогонов в памяти не помещается: A на 198 монет занял 8.3 ГБ): каждый прогон —
+    производные поля, снимок, зоны в parts/, затем склейка duckdb в три файла."""
+    import duckdb
     ap = argparse.ArgumentParser()
     ap.add_argument("runs", nargs="+", help="папки прогонов; метка = имя папки")
     ap.add_argument("--hash", required=True)
     ap.add_argument("--out", default=os.path.join(C.DURABLE, "setups"))
-    ap.add_argument("--no-snapshot", action="store_true")
+    ap.add_argument("--work", default="/home/user/data/setups_parts")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
-    d = pd.concat([load_registry(r, os.path.basename(r.rstrip("/"))) for r in a.runs], ignore_index=True, sort=False)
-    d = derive(d, a.hash)
-    for c in d.columns:
-        if d[c].dtype == object:
-            d[c] = d[c].astype("string")
-    d.to_parquet(os.path.join(a.out, "setups.parquet"), index=False)
+    os.makedirs(a.work, exist_ok=True)
     meta = dict(built_at=time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()), code_hash=a.hash, runs=a.runs,
-                rows=int(len(d)), by_kind=d["kind"].value_counts().to_dict(),
-                by_strategy=d[d.kind == "real"]["strategy"].value_counts().to_dict(),
-                panel_version=C.PANEL_VERSION)
-    if not a.no_snapshot:
+                panel_version=C.PANEL_VERSION, by_kind={}, by_strategy_real={}, rows=0)
+    for r in a.runs:
+        tag = os.path.basename(r.rstrip("/"))
+        d = derive(load_registry(r, tag), a.hash)
+        d["uid"] = tag + ":" + d["uid"].astype(str)
         sn = snapshot(d)
-        sn.to_parquet(os.path.join(a.out, "setups_snapshot.parquet"), index=False)
         d = d.merge(sn[["uid", "f_btc_regime"]].rename(columns={"f_btc_regime": "regime_d4h"}), on="uid", how="left")
-        d.to_parquet(os.path.join(a.out, "setups.parquet"), index=False)
-        meta["snapshot_cols"] = int(sn.shape[1] - 1)
-    zt = zone_touches(d).merge(zone_touches_side(d), on="uid", how="left")
-    zt.to_parquet(os.path.join(a.out, "setups_zones.parquet"), index=False)
-    meta["zones_rows"] = int(len(zt))
+        for c in d.columns:
+            if d[c].dtype == object:
+                d[c] = d[c].astype("string")
+        d.to_parquet(os.path.join(a.work, f"s_{tag}.parquet"), index=False)
+        sn.to_parquet(os.path.join(a.work, f"n_{tag}.parquet"), index=False)
+        zone_touches(d).merge(zone_touches_side(d), on="uid", how="left").to_parquet(
+            os.path.join(a.work, f"z_{tag}.parquet"), index=False)
+        meta["rows"] += int(len(d))
+        for k, v in d["kind"].value_counts().items():
+            meta["by_kind"][k] = meta["by_kind"].get(k, 0) + int(v)
+        for k, v in d[d.kind == "real"]["strategy"].value_counts().items():
+            meta["by_strategy_real"][k] = meta["by_strategy_real"].get(k, 0) + int(v)
+        print(tag, len(d), flush=True)
+        del d, sn
+    con = duckdb.connect()
+    con.execute("SET memory_limit='6GB'; SET preserve_insertion_order=false")
+    for pre, name in (("s", "setups"), ("n", "setups_snapshot"), ("z", "setups_zones")):
+        src = os.path.join(a.work, f"{pre}_*.parquet")
+        dst = os.path.join(a.out, f"{name}.parquet")
+        con.execute(f"COPY (SELECT * FROM read_parquet('{src}', union_by_name=true)) TO '{dst}.tmp' (FORMAT parquet, COMPRESSION zstd)")
+        os.replace(dst + ".tmp", dst)
+    nd = con.execute(f"SELECT count(*) - count(DISTINCT uid) FROM '{os.path.join(a.out, 'setups.parquet')}'").fetchone()[0]
+    assert nd == 0, "uid не уникален"
     with open(os.path.join(a.out, "meta.json"), "w") as f:
         json.dump(meta, f, ensure_ascii=False, indent=1, default=str)
     print(json.dumps(meta, ensure_ascii=False, default=str))
-
 
 
 # ---------------- касания зоны входа на 4h и D (заявка ветки стратегий 03.12, правила R01/R12 «нетронутый уровень») ----
