@@ -22,6 +22,11 @@
 - Плацебо: строки kind = placebo, связь (run, placebo_of) ↔ (run, id); по единице — среднее плацебо её сигналов;
   разность «класс − плацебо» по единицам, у которых плацебо есть.
 - p для Holm — односторонний нормальный по зачётному t; для H-SEL-2 — по меньшему из двух t (наклон, разность).
+Поправки после аудита кода (19-audit-sel-code.md), до исходов, все в строгую сторону:
+- S1: сдвиг режима 90/180 в SEL1 — зачётный: если класс со сдвигом проходит (среднее ≥ 0.15R и t_main > 3), H-SEL-1 не прошло.
+- S2: случайные контроли SEL2 — в двух пулах (топ-40 дня d−1 и все сигналы, как SEL1); нужно выше 95-го перцентиля в обоих.
+- S3: «знак без самого крупного генератора» в SEL1 — условие H-SEL-1 (плюс).
+- R_net = NaN отбрасывается до единиц, число печатается.
 """
 import json, os, sys, datetime as dt
 import numpy as np, pandas as pd, pyarrow.parquet as pq
@@ -49,6 +54,9 @@ def load(synth=None):
     if synth is not None:
         rng = np.random.default_rng(int(synth))
         s["R_net"] = rng.normal(-0.05, 1.7, len(s))             # синтетика: исход не читается
+    n_nan = int(s.R_net.isna().sum())
+    print("R_net NaN отброшено:", n_nan)
+    s = s[s.R_net.notna()]
     sig = s[s.kind.isin(["real", "rejected", "shadow_rr"])].copy()
     pla = s[s.kind == "placebo"][["run", "placebo_of", "R_net"]].copy()
     c1 = pd.read_parquet(f"{OUT}/sel1_conditions_pre.parquet",
@@ -178,7 +186,7 @@ def ctl_placebo(g_cls, pla):
 
 
 # ---------- утверждения ----------
-def claim(g_cls, g_all, pla, rng, counted, gens_drop):
+def claim(g_cls, g_all, pla, rng, counted, gens_drop, g_all2=None):
     u = units(g_cls)
     ua = units(g_all)
     r = {"all": desc(u), "P1": desc(u[u.per == "P1"]), "P2": desc(u[u.per == "P2"])}
@@ -198,6 +206,9 @@ def claim(g_cls, g_all, pla, rng, counted, gens_drop):
     r["ctl_day_side"] = ctl_same_day_side(u, ua, rng)
     r["ctl_gen_side_month"] = ctl_gen_side_month(g_cls, g_all, rng)
     r["ctl_placebo"] = ctl_placebo(g_cls, pla)
+    if g_all2 is not None:
+        r["ctl_day_side_allpool"] = ctl_same_day_side(u, units(g_all2), rng)
+        r["ctl_gen_side_month_allpool"] = ctl_gen_side_month(g_cls, g_all2, rng)
     r["p"] = p_one(tc)
     return r
 
@@ -243,7 +254,8 @@ def run():
     h1["largest_gen"] = lg1
     h1["pass"] = bool(h1["all"].get("mean_R", -9) >= 0.15 and (h1["t_counted"] or 0) > 3
                       and h1["P1"].get("mean_R", -9) > 0 and h1["P2"].get("mean_R", -9) > 0
-                      and h1["no_top3"]["mean_R"] > 0)
+                      and h1["no_top3"]["mean_R"] > 0
+                      and (lg1 is None or h1["drop_gen"][lg1]["mean_R"] > 0))          # S3
     lad = ladder(sig, "n_ok")
     vs = h1["vs_all"]
     vs_p = {p: vs_all(units(A[A.per == p]), units(allu[allu.per == p])) for p in ("P1", "P2")}
@@ -260,7 +272,7 @@ def run():
     res["H_SEL_3"] = dict(all=desc(units(off)), A=desc(units(off[off.A])))
     # ---- SEL2 ----
     A2 = sig[sig.A2]
-    h3 = claim(A2, top40, pla, rng, counted=True, gens_drop=["clarence"])
+    h3 = claim(A2, top40, pla, rng, counted=True, gens_drop=["clarence"], g_all2=allu)     # S2: оба пула
     c = h3["drop_gen"]["clarence"]
     h3["pass_conditions"] = dict(
         mean_ge_015=h3["all"].get("mean_R", -9) >= 0.15, t_counted_gt3=(h3["t_counted"] or 0) > 3,
@@ -268,6 +280,8 @@ def run():
         no_top3_pos=h3["no_top3"]["mean_R"] > 0, no_clarence_pos=c["mean_R"] > 0,
         vs_top40_ge_015=h3["vs_all"]["diff_R"] >= 0.15,
         ctl_day_side=h3["ctl_day_side"]["pass_"], ctl_gen_side_month=h3["ctl_gen_side_month"]["pass_"],
+        ctl_day_side_allpool=h3["ctl_day_side_allpool"]["pass_"],
+        ctl_gen_side_month_allpool=h3["ctl_gen_side_month_allpool"]["pass_"],
         ctl_placebo=h3["ctl_placebo"]["pass_"])
     res["H_SEL2_1"] = h3
     # Holm (SEL2 G2/G3: p по зачётному t; H-SEL-1 и H-SEL-2 на t_main)
@@ -275,7 +289,7 @@ def run():
     res["holm"] = hol
     res["verdict"] = {
         "H_SEL_1": bool(h1["pass"] and h1["ctl_day_side"]["pass_"] and h1["ctl_gen_side_month"]["pass_"]
-                        and h1["ctl_placebo"]["pass_"] and hol["H_SEL_1"]["pass_holm"]),
+                        and h1["ctl_placebo"]["pass_"] and hol["H_SEL_1"]["pass_holm"]),     # сдвиг режима — ниже (S1)
         "H_SEL_2": bool(h2["pass_"] and hol["H_SEL_2"]["pass_holm"]),
         "H_SEL2_1": bool(all(h3["pass_conditions"].values()) and hol["H_SEL2_1"]["pass_holm"]),
     }
@@ -300,6 +314,8 @@ def run():
         res["regime_shift"][str(sh)] = dict(
             SEL1_A=desc(us), SEL1_A_passes_H1=bool(len(us) and us.R.mean() >= 0.15 and (ts or 0) > 3),
             SEL2_A2_desc=desc(units(sig[a2s])))
+    res["verdict"]["H_SEL_1_shift_ok"] = not any(v["SEL1_A_passes_H1"] for v in res["regime_shift"].values())
+    res["verdict"]["H_SEL_1"] = bool(res["verdict"]["H_SEL_1"] and res["verdict"]["H_SEL_1_shift_ok"])   # S1
     os.makedirs(f"{OUT}/sel", exist_ok=True)
     fn = f"{OUT}/sel/sel_result{'_synth' + synth if synth is not None else ''}.json"
     with open(fn, "w") as f:
