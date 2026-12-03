@@ -59,9 +59,8 @@ def panel_base(F):
 
 
 def load_setups():
-    fs = sorted(glob.glob(os.path.join(SETUPS, "*.parquet")))
-    S = pd.concat([pd.read_parquet(f) for f in fs], ignore_index=True)
-    return S
+    from .rv1 import load_setups as _ls
+    return _ls()
 
 
 def setups_base(F, S):
@@ -89,7 +88,8 @@ def run():
     F = fund_flags()
     res = {"panel": panel_base(F)}
     if glob.glob(os.path.join(SETUPS, "*.parquet")):
-        res["setups"] = setups_base(F, load_setups())
+        S = load_setups()
+        res["setups"] = setups_base(F, S[S.kind.isin(["real", "rejected", "shadow_rr"])])
     with open(os.path.join(OUT, "f1_result.json"), "w") as f:
         json.dump(res, f, ensure_ascii=False, indent=1, default=float)
     print(json.dumps(res, ensure_ascii=False, indent=1, default=float))

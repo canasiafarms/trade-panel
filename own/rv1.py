@@ -26,8 +26,12 @@ PAUSE_MS = 3_600_000
 
 
 def load_setups():
-    fs = sorted(glob.glob(os.path.join(SETUPS, "*.parquet")))
-    S = pd.concat([pd.read_parquet(f) for f in fs], ignore_index=True)
+    f = os.path.join(SETUPS, "setups.parquet")          # прогон ветки панели; setups_snapshot.parquet — признаки, не сделки
+    fs = [f] if os.path.exists(f) else sorted(x for x in glob.glob(os.path.join(SETUPS, "*.parquet")) if "snapshot" not in x)
+    S = pd.concat([pd.read_parquet(x) for x in fs], ignore_index=True)
+    S = S[S["kind"].isin(["real", "rejected", "shadow_rr", "placebo"])]
+    if "stop_original" in S:
+        S["stop"] = S["stop_original"]
     S["t_ms"] = pd.to_datetime(S["time_utc"], utc=True).astype("int64") // 10 ** 6
     S["x_ms"] = (pd.to_datetime(S["exit_time"], unit="ms", utc=True) if np.issubdtype(S["exit_time"].dtype, np.number)
                  else pd.to_datetime(S["exit_time"], utc=True)).astype("int64") // 10 ** 6
@@ -37,16 +41,49 @@ def load_setups():
     return S[S.fam.notna()]
 
 
+KL15 = os.environ.get("OWN_KL15", "/mnt/project-files/data/panel/klines15")
+FUND = os.environ.get("OWN_FUND", "/mnt/project-files/data/panel/funding")
+
+
+def has15(sym):
+    return os.path.exists(f"{KL15}/{sym}.parquet") or os.path.exists(f"{K15}/k15/{sym}.pkl")
+
+
+def load15(sym):
+    """15m свечи: копия ветки панели (parquet, ts = открытие бара, мс) или кэш paper (pkl, индекс t)."""
+    p = f"{KL15}/{sym}.parquet"
+    if os.path.exists(p):
+        k = pd.read_parquet(p)
+        k = k.set_index("ts") if "ts" in k else k
+        return k.sort_index()
+    return pd.read_pickle(f"{K15}/k15/{sym}.pkl")
+
+
+def load_fund(sym):
+    for p in (f"{FUND}/{sym}.parquet", f"{K15}/funding/{sym}.pkl"):
+        if os.path.exists(p):
+            f = pd.read_parquet(p) if p.endswith(".parquet") else pd.read_pickle(p)
+            if isinstance(f, pd.DataFrame):
+                f = f.set_index(f.columns[0])[f.columns[-1]] if f.shape[1] > 1 else f.iloc[:, 0]
+            return f
+    return None
+
+
 class Sym:
     def __init__(self, sym):
-        k = pd.read_pickle(f"{K15}/k15/{sym}.pkl")
+        k = load15(sym)
         self.t = k.index.to_numpy(np.int64)
         self.o, self.h, self.l, self.c = (k[x].to_numpy(float) for x in "ohlc")
         self.v = k["v"].to_numpy(float) if "v" in k else k["qv"].to_numpy(float)
         self.atr = Z.atr(self.h, self.l, self.c, 14)
         self.vs = Z.sma(self.v, 20)
-        f = pd.read_pickle(f"{K15}/funding/{sym}.pkl")
-        self.ft, self.fr = f.index.to_numpy(np.int64), f.to_numpy(float)
+        f = load_fund(sym)
+        self.no_fund = f is None                         # нет истории funding — 0.01%/8ч (как FUNDING_FALLBACK панели)
+        if f is None:
+            self.ft = np.arange(self.t[0], self.t[-1], 8 * 3_600_000, dtype=np.int64)
+            self.fr = np.full(len(self.ft), 0.0001)
+        else:
+            self.ft, self.fr = f.index.to_numpy(np.int64), f.to_numpy(float)
 
     def fund(self, a, b):
         m = (self.ft > a) & (self.ft <= b)
@@ -81,7 +118,7 @@ def events(S):
     rows = []
     stopped = S[S.exit_reason.astype(str).str.contains("stop")]
     for sym, g in stopped.groupby("symbol"):
-        if not os.path.exists(f"{K15}/k15/{sym}.pkl"):
+        if not has15(sym):
             continue
         Y = Sym(sym)
         for r in g.itertuples():
@@ -151,7 +188,7 @@ def control_a3(S, period=K.P1):
     stops = S[S.exit_reason.astype(str).str.contains("stop")].groupby("symbol")["x_ms"].apply(np.sort).to_dict()
     out = []
     for sym in S.symbol.unique():
-        if not os.path.exists(f"{K15}/k15/{sym}.pkl"):
+        if not has15(sym):
             continue
         Y = Sym(sym)
         st_t = stops.get(sym, np.array([], np.int64))

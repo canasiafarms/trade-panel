@@ -7,7 +7,7 @@ import numpy as np, pandas as pd
 from scipy import stats
 from . import common as K
 from . import sim15 as Z
-from .rv1 import load_setups, Sym, FAM, holm
+from .rv1 import load_setups, Sym, FAM, holm, has15
 
 OUT = os.environ.get("OWN_OUT", "/mnt/project-files/reports/strategies-2026-12-03/out")
 HOLD = 7 * 96                  # 7 дней (v1.0 [F: B5]); 72 ч — вторичное
@@ -60,7 +60,7 @@ def one(Y, j0, d, e, st, tg, n=HOLD):
 def simulate(S, n=HOLD):
     rows = []
     for sym, g in S.groupby("symbol"):
-        if not os.path.exists(f"{os.environ.get('PAPER_CACHE', '/home/user/paper_cache')}/k15/{sym}.pkl"):
+        if not has15(sym):
             continue
         Y = Sym(sym)
         for r in g.itertuples():
