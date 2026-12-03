@@ -349,3 +349,96 @@ def fwd_kernel(o, h, l, c, n_valid, delisted, fh, mh):
                 MF[i, q] = mx / en - 1.0
                 MA[i, q] = mn / en - 1.0
     return F, MF, MA
+
+
+@njit(cache=True)
+def tb_custom(o, h, l, c, fcum, n_valid, delisted, e_idx, side, stop_px, tgt_px, hz, fee_in, fee_stop, fee_tgt, fee_time):
+    """Тройной барьер с заданными ценами стопа и цели на событие (стоп за свечой и т.п.). Вход — open бара e_idx.
+    side: 1 лонг, −1 шорт. tgt_px NaN = без цели. Стоп и цель в одном баре = стоп (−2); гэп за стоп = выход по open.
+    Коды: 1 цель, −1 стоп, −2 стоп и цель в одном баре, 0 время, 2 делистинг, −8 стоп по неверную сторону от входа,
+    −9 нет исхода. R = (доходность − комиссии − funding) / риск, риск = |вход − стоп| / вход."""
+    m = len(e_idx)
+    R = np.full(m, np.nan)
+    G = np.full(m, np.nan)
+    CST = np.full(m, np.nan)
+    code = np.full(m, -9, np.int8)
+    tex = np.full(m, -1, np.int64)
+    MFE = np.full(m, np.nan)
+    MAE = np.full(m, np.nan)
+    for j in range(m):
+        e = e_idx[j]
+        if e < 0 or e >= n_valid or np.isnan(o[e]):
+            continue
+        en = o[e]
+        sp = stop_px[j]
+        tp = tgt_px[j]
+        sd = side[j]
+        risk = (en - sp) / en if sd == 1 else (sp - en) / en
+        if not risk > 0:
+            code[j] = -8
+            continue
+        end = e + hz[j]
+        cd = -9
+        texit = -1
+        gross = np.nan
+        fee = 0.0
+        mfe = 0.0
+        mae = 0.0
+        stop_end = min(end, n_valid)
+        for t in range(e, stop_end):
+            if np.isnan(h[t]):
+                continue
+            hit_s = l[t] <= sp if sd == 1 else h[t] >= sp
+            hit_t = False
+            if not np.isnan(tp):
+                hit_t = h[t] >= tp if sd == 1 else l[t] <= tp
+            if sd == 1:
+                mfe = max(mfe, h[t] / en - 1.0)
+                mae = min(mae, l[t] / en - 1.0)
+            else:
+                mfe = max(mfe, 1.0 - l[t] / en)
+                mae = min(mae, 1.0 - h[t] / en)
+            if hit_s:
+                px = sp
+                if t > e and ((sd == 1 and o[t] < sp) or (sd == -1 and o[t] > sp)):
+                    px = o[t]
+                gross = (px / en - 1.0) * sd
+                fee = fee_in + fee_stop
+                cd = -2 if hit_t else -1
+                texit = t
+                break
+            if hit_t:
+                gross = (tp / en - 1.0) * sd
+                fee = fee_in + fee_tgt
+                cd = 1
+                texit = t
+                break
+        if cd == -9:
+            if end <= n_valid:
+                t = end - 1
+                while t >= e and np.isnan(c[t]):
+                    t -= 1
+                if t >= e:
+                    gross = (c[t] / en - 1.0) * sd
+                    fee = fee_in + fee_time
+                    cd = 0
+                    texit = t
+            elif delisted:
+                t = n_valid - 1
+                while t >= e and np.isnan(c[t]):
+                    t -= 1
+                if t >= e:
+                    gross = (c[t] / en - 1.0) * sd
+                    fee = fee_in + fee_time
+                    cd = 2
+                    texit = t
+        if cd != -9:
+            fund = (fcum[texit] - fcum[e]) * sd
+            R[j] = (gross - fee - fund) / risk
+            G[j] = gross / risk
+            CST[j] = (fee + fund) / risk
+            code[j] = cd
+            tex[j] = texit
+            MFE[j] = mfe / risk
+            MAE[j] = mae / risk
+    return R, G, CST, code, tex, MFE, MAE
