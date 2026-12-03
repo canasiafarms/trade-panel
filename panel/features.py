@@ -30,6 +30,17 @@ def atr(h, l, c, n):
     return pd.Series(tr).ewm(alpha=1 / n, min_periods=n, ignore_na=True).mean().to_numpy()
 
 
+def atr_pct(h, l, c, n):
+    """ATR в долях цены: Wilder-среднее TR_t / close_{t-1}. Масштабно-независимо: после обвала или памп-дампа
+    не «тянет» старый абсолютный размах (у абсолютного ATR / close у LUNA 12.05.2022 выходило 1344, у AKE >1)."""
+    pc = np.roll(c, 1)
+    pc[0] = np.nan
+    pc = np.where(np.isfinite(pc), pc, c)    # первый бар: нормировка на свой close
+    tr = np.nanmax(np.vstack([h - l, np.abs(h - pc), np.abs(l - pc)]), axis=0) / pc
+    tr[np.isnan(h)] = np.nan
+    return pd.Series(tr).ewm(alpha=1 / n, min_periods=n, ignore_na=True).mean().to_numpy()
+
+
 def resample(g, P):
     """1h-сетка -> бары периода P (мс), выровнены по UTC. Возвращает DataFrame с индексом = открытие бара."""
     b = g["ts"] // P * P
@@ -90,16 +101,17 @@ def symbol_panel(sym, parq=C.PARQ):
     # --- старшие ТФ
     h4 = resample(g, 4 * H)
     dd = resample(g, D)
-    a1 = atr(h, l, c, 14)
-    a4 = atr(*(h4[x].to_numpy(float) for x in "hlc"), 14)
-    ad = atr(*(dd[x].to_numpy(float) for x in "hlc"), 14)
+    p1 = atr_pct(h, l, c, 14)
+    p4 = atr_pct(*(h4[x].to_numpy(float) for x in "hlc"), 14)
+    pD = atr_pct(*(dd[x].to_numpy(float) for x in "hlc"), 14)
+    a1 = p1 * cs                       # в цене — только как нормировка расстояний
     i4, iD = h4.index.to_numpy(np.int64), dd.index.to_numpy(np.int64)
-    doc("f_atr1h_pct", "ATR(14) 1h / close")
-    F["f_atr1h_pct"] = a1 / cs
-    doc("f_atr4h_pct", "ATR(14) по закрытым 4h / close; единица стопа в исходах y_tb_*")
-    F["f_atr4h_pct"] = map_closed(ts, 4 * H, i4, a4) / cs
-    doc("f_atrD_pct", "ATR(14) по закрытым D / close")
-    F["f_atrD_pct"] = map_closed(ts, D, iD, ad) / cs
+    doc("f_atr1h_pct", "ATR(14) 1h в долях цены (Wilder-среднее TR / предыдущий close)")
+    F["f_atr1h_pct"] = p1
+    doc("f_atr4h_pct", "ATR(14) по закрытым 4h в долях цены; единица стопа в исходах y_tb_*")
+    F["f_atr4h_pct"] = map_closed(ts, 4 * H, i4, p4)
+    doc("f_atrD_pct", "ATR(14) по закрытым D в долях цены")
+    F["f_atrD_pct"] = map_closed(ts, D, iD, pD)
     doc("f_atr4h_pctl_1y", "процентиль f_atr4h_pct монеты за последний год (по часам, мин. 30 дней)")
     F["f_atr4h_pctl_1y"] = rolling_pctl(F["f_atr4h_pct"], 8760, 720)
     r1 = np.diff(lc, prepend=np.nan)

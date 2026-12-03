@@ -72,9 +72,10 @@ def symbol_daily(sym, parq=C.PARQ, closed_ms=None):
         x = lc - np.roll(lc, m)
         x[:m] = np.nan
         F[f"d_ret_{m}d"] = x
-    a = FE.atr(h, l, c, 14)
-    ddoc("d_atr_pct", "ATR(14) D / close — единица стопа в dy_tb_*")
-    F["d_atr_pct"] = a / cs
+    ap_ = FE.atr_pct(h, l, c, 14)
+    a = ap_ * cs                       # в цене — только как нормировка расстояний
+    ddoc("d_atr_pct", "ATR(14) D в долях цены (Wilder-среднее TR / предыдущий close) — единица стопа в dy_tb_*")
+    F["d_atr_pct"] = ap_
     ddoc("d_atr_pctl_1y", "процентиль d_atr_pct монеты за год")
     F["d_atr_pctl_1y"] = FE.rolling_pctl(F["d_atr_pct"], 365, 30)
     r1 = np.diff(lc, prepend=np.nan)
