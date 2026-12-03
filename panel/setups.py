@@ -86,7 +86,7 @@ def main():
         d = d.merge(sn[["uid", "f_btc_regime"]].rename(columns={"f_btc_regime": "regime_d4h"}), on="uid", how="left")
         d.to_parquet(os.path.join(a.out, "setups.parquet"), index=False)
         meta["snapshot_cols"] = int(sn.shape[1] - 1)
-    zt = zone_touches(d)
+    zt = zone_touches(d).merge(zone_touches_side(d), on="uid", how="left")
     zt.to_parquet(os.path.join(a.out, "setups_zones.parquet"), index=False)
     meta["zones_rows"] = int(len(zt))
     with open(os.path.join(a.out, "meta.json"), "w") as f:
@@ -155,6 +155,67 @@ def zone_touches(d, parq=C.PARQ):
                     L = j - a0
                     la[i], fa[i] = L - ends[-1], L - starts[0]
             res.update({f"zt_n_{tf}": n_, f"zt_last_ago_{tf}": la, f"zt_first_ago_{tf}": fa, f"zt_now_{tf}": now})
+        out.append(pd.DataFrame(res))
+    return pd.concat(out, ignore_index=True)
+
+
+
+ZONE2_DOC = """Вариант 2 (заявка ветки стратегий для R01/R12, 03.12). Сторона: для лонга зона — опора снизу, для шорта —
+сопротивление сверху. Формирование зоны = первый закрытый бар после последнего закрытия на «чужой» стороне (лонг:
+close < низ − tol, шорт: close > верх + tol); если в окне чужой стороны не было — формирование раньше окна (возраст =
+окно, флаг zt2_age_cens_* = 1). Касание своей стороны = эпизод пересечения зоны, перед которым закрытие было на своей
+стороне (лонг: выше верх + tol). Текущий подход не считается. Окна: 4h 540 баров (90 дн.), D 365 баров.
+Колонки: zt2_n_{4h,D}, zt2_age_{4h,D} (баров от формирования до t_decision), zt2_age_cens_*, zt2_last_ago_*."""
+ZONE2_TF = {"4h": (4 * 3_600_000, 540), "D": (86_400_000, 365)}
+
+
+def zone_touches_side(d, parq=C.PARQ):
+    from . import features as FE
+    out = []
+    for sym, g in d.groupby("symbol", sort=False):
+        p = os.path.join(parq, "klines", f"{sym}.parquet")
+        if not os.path.exists(p):
+            continue
+        k = pd.read_parquet(p, columns=["ts", "h", "l", "c"]).drop_duplicates("ts").sort_values("ts")
+        z = np.array([_zone(r) for _, r in g[["m_entry_zone", "m_key_level"]].iterrows()], float).reshape(-1, 2)
+        t = g["t_decision"].to_numpy(np.int64)
+        lg = (g["direction"].astype(str) == "long").to_numpy()
+        res = {"uid": g["uid"].to_numpy()}
+        for tf, (P, W) in ZONE2_TF.items():
+            b = k.assign(b=k.ts // P * P).groupby("b").agg(h=("h", "max"), l=("l", "min"), c=("c", "last"))
+            bt = b.index.to_numpy(np.int64)
+            h, l, c = (b[x].to_numpy(float) for x in "hlc")
+            ap = FE.atr_pct(h, l, c, 14)
+            last = np.searchsorted(bt + P, t, side="right") - 1
+            n_, age, cens, la = (np.full(len(t), np.nan) for _ in range(4))
+            for i in range(len(t)):
+                j = last[i]
+                if j < 1 or not np.isfinite(z[i, 0]) or not np.isfinite(ap[j]):
+                    continue
+                lo, hi = z[i]
+                tol = 0.25 * ap[j] * hi
+                a0 = max(0, j - W + 1)
+                cc, hh, ll = c[a0:j + 1], h[a0:j + 1], l[a0:j + 1]
+                other = (cc < lo - tol) if lg[i] else (cc > hi + tol)
+                own = (cc > hi + tol) if lg[i] else (cc < lo - tol)
+                w = np.where(other)[0]
+                f0 = w[-1] + 1 if len(w) else 0          # формирование
+                cens[i] = float(len(w) == 0)
+                L = j - a0
+                age[i] = L - f0 + 1
+                hit = (ll <= hi + tol) & (hh >= lo - tol)
+                hit[:f0] = False
+                if hit[-1]:
+                    k_ = len(hit) - 1
+                    while k_ >= 0 and hit[k_]:
+                        k_ -= 1
+                    hit[k_ + 1:] = False
+                st = np.where(hit & ~np.r_[False, hit[:-1]])[0]
+                st = st[(st > 0) & own[np.maximum(st - 1, 0)]]   # перед эпизодом закрытие на своей стороне
+                n_[i] = len(st)
+                if len(st):
+                    la[i] = L - st[-1]
+            res.update({f"zt2_n_{tf}": n_, f"zt2_age_{tf}": age, f"zt2_age_cens_{tf}": cens, f"zt2_last_ago_{tf}": la})
         out.append(pd.DataFrame(res))
     return pd.concat(out, ignore_index=True)
 
