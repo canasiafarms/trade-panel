@@ -69,6 +69,17 @@ def _btc(panel):
         sd, s4 = B["f_btc_struct_D"], B["f_btc_struct_4h"]
         B["f_btc_regime"] = np.where(sd.isna() | s4.isna(), np.nan, np.where(sd == s4, sd, 0))
         B["_btc_close"] = b["close"]
+        # SMT BTC/ETH (ICT): на ТФ ровно один из пары обновил лой 20 баров -> +1 (бычья), хай -> −1
+        ep = os.path.join(panel, "sym", "ETHUSDT.parquet")
+        if os.path.exists(ep):
+            cols = [f"f_c{tf}_{k}" for tf in ("1h", "4h", "D") for k in ("newlo", "newhi")]
+            e = pd.read_parquet(ep, columns=["ts"] + cols).set_index("ts").reindex(B.index)
+            bb = pd.read_parquet(os.path.join(panel, "sym", "BTCUSDT.parquet"), columns=["ts"] + cols).set_index("ts")
+            for tf in ("1h", "4h", "D"):
+                lo = (bb[f"f_c{tf}_newlo"] != e[f"f_c{tf}_newlo"]) & bb[f"f_c{tf}_newlo"].notna() & e[f"f_c{tf}_newlo"].notna()
+                hi = (bb[f"f_c{tf}_newhi"] != e[f"f_c{tf}_newhi"]) & bb[f"f_c{tf}_newhi"].notna() & e[f"f_c{tf}_newhi"].notna()
+                B[f"f_smt_{tf}"] = np.where(lo & ~hi, 1, np.where(hi & ~lo, -1, 0)).astype(float)
+                B.loc[bb[f"f_c{tf}_newlo"].isna() | e[f"f_c{tf}_newlo"].isna(), f"f_smt_{tf}"] = np.nan
         _BTC = B
     return _BTC
 
@@ -82,7 +93,7 @@ def pass2_one(args):
     lc = np.log(g["close"].ffill().to_numpy())
     bl = np.log(g["_btc_close"].ffill().to_numpy())
     x = pd.DataFrame({"sym": sym, "ts": g.index.to_numpy()})
-    for k in list(BMAP) + ["f_btc_regime"]:
+    for k in list(BMAP) + ["f_btc_regime"] + [c for c in B.columns if c.startswith("f_smt_")]:
         x[k] = g[k].to_numpy()
     x["f_rs_btc_168h"] = (g["f_ret_168h"] - g["f_btc_ret_168h"]).to_numpy()
     r336, b336 = lc - np.roll(lc, 336), bl - np.roll(bl, 336)

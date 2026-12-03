@@ -6,7 +6,7 @@
 """
 import os
 import numpy as np, pandas as pd
-from . import config as C, nb, rng
+from . import config as C, nb, rng, candles as CA
 
 H = 3_600_000
 D = 24 * H
@@ -317,6 +317,18 @@ def symbol_panel(sym, parq=C.PARQ):
     hr = F["f_hour"]
     doc("f_session", "сессия по часу решения UTC: 0 Азия 00–07, 1 Лондон 07–13, 2 Нью-Йорк 13–21, 3 поздняя 21–24")
     F["f_session"] = np.select([hr < 7, hr < 13, hr < 21], [0, 1, 2], 3).astype(np.int8)
+
+    # --- свечи, фигуры Нисона, индикаторы Элдера: 1h, последний закрытый 4h и D
+    for tf, src, P_, idx_ in (("1h", None, None, None), ("4h", h4, 4 * H, i4), ("D", dd, D, iD)):
+        if src is None:
+            cf = CA.candle_feats(o, h, l, c, g["v"].to_numpy(float))
+        else:
+            cf = CA.candle_feats(*(src[x].to_numpy(float) for x in ("o", "h", "l", "c", "v")))
+        for k_, v_ in cf.items():
+            name = f"f_c{tf}_{k_}"
+            doc(name, f"{tf}: {CA.DOC[k_]}")
+            arr = v_ if src is None else map_closed(ts, P_, idx_, v_)
+            F[name] = arr.astype(np.float32)
 
     # --- диапазон по Данику (range-lexx-v1.1): маркер контекста, не сигнал входа
     for k_, v_ in rng.range_features(h, l, c, g["v"].to_numpy(float)).items():

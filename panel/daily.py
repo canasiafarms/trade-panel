@@ -13,7 +13,7 @@
 import argparse, glob, os, time
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np, pandas as pd
-from . import config as C, nb, features as FE, rng
+from . import config as C, nb, features as FE, rng, candles as CA
 
 H, D = FE.H, FE.D
 DKS = np.array([0.5, 1.0, 2.0])          # 0.5–2 ATR D ≈ 2–10% у альтов: покрывает стопы 3–8% Серёги
@@ -232,6 +232,11 @@ def symbol_daily(sym, parq=C.PARQ, closed_ms=None):
         F[f"dy_tb_{nm}"] = Rd[:, j]
         F[f"dy_tbc_{nm}"] = cd[:, j]
     F["delisted"] = np.full(n, int(delisted), np.int8)
+    # --- свечи, фигуры Нисона, индикаторы Элдера на D
+    for k_, v_ in CA.candle_feats(o, h, l, c, gd["v"].to_numpy(float)).items():
+        ddoc(f"d_cD_{k_}", "D: " + CA.DOC[k_])
+        F[f"d_cD_{k_}"] = v_.astype(np.float32)
+
     # --- диапазон по Данику (1h, range-lexx-v1.1): состояние на закрытии дня + события за день
     RF = rng.range_features(h1, l1, c1, g["v"].to_numpy(float))
     lasth = np.r_[np.where(np.diff(b))[0], len(b) - 1]
