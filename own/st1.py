@@ -64,7 +64,9 @@ def simulate(S, n=HOLD):
             continue
         Y = Sym(sym)
         for r in g.itertuples():
-            j0 = int(np.searchsorted(Y.t, r.t_ms, side="right"))       # проверка с бара после входа
+            if not (r.e_ms > 0 and r.avg_entry == r.avg_entry):          # не исполнена — сделки нет
+                continue
+            j0 = int(np.searchsorted(Y.t, r.e_ms, side="right"))       # проверка с бара после бара входа
             if j0 >= len(Y.t) - 2:
                 continue
             d, e, s0 = r.d, r.avg_entry, r.stop

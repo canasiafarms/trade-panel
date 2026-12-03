@@ -32,9 +32,15 @@ def load_setups():
     S = S[S["kind"].isin(["real", "rejected", "shadow_rr", "placebo"])]
     if "stop_original" in S:
         S["stop"] = S["stop_original"]
-    S["t_ms"] = pd.to_datetime(S["time_utc"], utc=True).astype("int64") // 10 ** 6
-    S["x_ms"] = (pd.to_datetime(S["exit_time"], unit="ms", utc=True) if np.issubdtype(S["exit_time"].dtype, np.number)
-                 else pd.to_datetime(S["exit_time"], utc=True)).astype("int64") // 10 ** 6
+    # время в мс: t_decision (закрытие сигнального 15m бара); у pandas ≥ 2 to_datetime может дать секунды, поэтому as_unit
+    if "t_decision" in S:
+        S["t_ms"] = S["t_decision"].astype("int64")
+    else:
+        S["t_ms"] = pd.to_datetime(S["time_utc"], utc=True).dt.as_unit("ms").astype("int64")
+    S["x_ms"] = (S["exit_time"].astype("float").fillna(-1).astype("int64") if np.issubdtype(S["exit_time"].dtype, np.number)
+                 else pd.to_datetime(S["exit_time"], utc=True).dt.as_unit("ms").astype("int64"))
+    S["e_ms"] = (S["entry_time"].astype("float").fillna(-1).astype("int64") if "entry_time" in S and
+                 np.issubdtype(S["entry_time"].dtype, np.number) else S["t_ms"])   # время входа (у лимиток позже сигнала)
     S["fam"] = S.strategy.map(FAM)
     S["type"] = S.strategy.map(TYPE)
     S["d"] = np.where(S.direction == "long", 1, -1)
@@ -116,7 +122,7 @@ def stop_bar(Y, r):
 def events(S):
     """Для каждой сделки, закрытой по стопу: A2, A3, часть Б (переворот и повторный вход сразу)."""
     rows = []
-    stopped = S[S.exit_reason.astype(str).str.contains("stop")]
+    stopped = S[S.exit_reason.astype(str) == "stop"]          # закрыта по исходному стопу (не trail_stop / be)
     for sym, g in stopped.groupby("symbol"):
         if not has15(sym):
             continue
