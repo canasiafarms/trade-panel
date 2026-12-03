@@ -10,9 +10,15 @@ DAY = MS["1d"]
 
 
 def fp(x):
+    """Цена с 4–5 значащими цифрами без экспоненты (61198 -> 61198, 1655.55 -> 1656, 0.0034861 -> 0.003486)."""
     if x is None or (isinstance(x, float) and np.isnan(x)):
         return "—"
-    return f"{x:.5g}"
+    if x == 0:
+        return "0"
+    if abs(x) >= 1000:
+        return f"{x:.0f}"
+    dec = max(0, 3 - int(np.floor(np.log10(abs(x)))))
+    return f"{x:.{dec}f}"
 
 
 def pct(a, b):
@@ -28,7 +34,7 @@ def _asof(df, col, t):
 def fetch_coin(src, sym, slot_ms):
     """Сырые ряды монеты к слоту (только закрытые бары)."""
     out = {}
-    spans = {"1d": 130 * DAY, "4h": 45 * DAY, "1h": 4 * DAY, "15m": DAY}
+    spans = {"1d": 130 * DAY, "4h": 45 * DAY, "1h": 4 * DAY}
     for iv, span in spans.items():
         k = src.klines(sym, iv, slot_ms - span, slot_ms)
         out[iv] = k[k.ts + MS[iv] <= slot_ms].reset_index(drop=True)
@@ -144,7 +150,6 @@ def coin_text(f, raw):
     s.append("Свечи D (дата O H L C, v = оборот к среднему 20 баров):\n" + _candles(raw["1d"], C.N_D, "%m-%d"))
     s.append("Свечи 4h (UTC):\n" + _candles(raw["4h"], C.N_4H, "%m-%d %H"))
     s.append("Свечи 1h (UTC):\n" + _candles(raw["1h"], C.N_1H, "%m-%d %H"))
-    s.append("Свечи 15m (UTC):\n" + _candles(raw["15m"], C.N_15M, "%d %H:%M"))
     return "\n".join(s)
 
 

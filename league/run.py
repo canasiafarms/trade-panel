@@ -1,6 +1,6 @@
 """Точка входа лиги.
 
-  python -m league.run slot              # прогон текущего слота (Планировщик, каждые 4 ч в hh:05 UTC); источник REST
+  python -m league.run slot              # прогон текущего слота (Планировщик, 00:05 и 12:05 UTC); источник REST
   python -m league.run slot --at "2026-11-30 12:00" --source vision --test
                                          # проверка механики на прошлом слоте: отдельная база *_test.sqlite, в итоги не идёт
   python -m league.run score             # досчитать исходы и ходы монет
@@ -31,6 +31,9 @@ def slot_of(t_ms):
 
 
 def run_slot(src, slot_ms, now_ms, db, log, schools=C.SCHOOLS, test=False):
+    if not test and (slot_ms // H) % 24 not in C.SLOT_HOURS:
+        log(f"{ms_to_iso(slot_ms)} — не слот лиги (слоты {C.SLOT_HOURS} UTC), выходим")
+        return
     con = journal.connect(db)
     if con.execute("SELECT status FROM slots WHERE slot_ms=?", (slot_ms,)).fetchone():
         log(f"слот {ms_to_iso(slot_ms)} уже есть — выходим")
@@ -155,6 +158,11 @@ def main(argv=None):
                 slot = slot_of(now)
             run_slot(src, slot, now, db, log, schools=tuple(a.schools.split(",")), test=a.test)
             con = journal.connect(db)
+            try:
+                from . import report
+                report.write_usage(db, C.USAGE_FILE.replace(".md", "_test.md") if a.test else C.USAGE_FILE, log=log)
+            except Exception as e:
+                log(f"расход: ошибка {e}")
             score.resolve(con, src, log=log)
             score.moves(con, src)
         elif a.cmd == "score":

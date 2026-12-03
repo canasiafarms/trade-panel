@@ -10,16 +10,21 @@ from . import config as C
 
 PROMPTS = os.path.join(C.HERE, "prompts")
 
-# вкладки брифа каждой школы (пути внутри knowledge/)
-SCHOOL_TABS = {
-    "ict": ["brief/ict.md"],
-    "range": ["brief/ranges-phases.md"],
-    "volume": ["brief/volume.md"],
-    "trend": ["books/turtles.md"],
-    "crowd": [],
-    "lexx": ["brief/ash-jay.md", "brief/nataly.md"],
-}
-COMMON_KNOWLEDGE = ["READER_BRIEF.md", "deep-read/concepts.jsonl"]
+# Общий слой знаний — одинаковое начало запроса у всех школ (читается из кэша): правила лиги, бриф проекта,
+# ВСЕ вкладки брифа, правила трейдера Серёги и их реестр со статусами, выводы проверок, черепахи, индекс понятий.
+# Каждая школа видит всю базу; своя методика — в коротком хвосте prompts/<школа>.md.
+COMMON_KNOWLEDGE = [
+    "READER_BRIEF.md",
+    "brief/ict.md", "brief/ranges-phases.md", "brief/volume.md", "brief/ash-jay.md", "brief/nataly.md",
+    "methods/serega-trader-rules.md", "methods/serega-rules-registry.jsonl",
+    "books/turtles.md",
+    "deep-read/concepts.jsonl",
+]
+MEMORY_FILES = ["research-findings-index.md", "research-findings-index-2.md"]   # выводы проверок (память проекта)
+MEMORY_DIR = os.environ.get("LEAGUE_MEMORY", "/tmp/claude/memory/team/silo")
+SCHOOL_FOCUS = {"ict": "brief/ict.md", "range": "brief/ranges-phases.md", "volume": "brief/volume.md",
+                "trend": "books/turtles.md", "crowd": "brief/ranges-phases.md (funding/OI)",
+                "lexx": "brief/ash-jay.md, brief/nataly.md"}
 
 SCHEMA = {
     "type": "object",
@@ -39,11 +44,11 @@ SCHEMA = {
                 "horizon_h": {"type": ["integer", "null"]},
                 "p_win": {"type": ["number", "null"]},
                 "conviction": {"type": ["integer", "null"], "minimum": 1, "maximum": 5},
-                "thesis": {"type": "string"},
-                "invalidation": {"type": "string"},
+                "thesis": {"type": "string", "description": "только для long/short"},
+                "invalidation": {"type": "string", "description": "только для long/short"},
                 "concepts": {"type": "array", "items": {"type": "string"}},
             },
-            "required": ["sym", "bias_24h", "action", "thesis"],
+            "required": ["sym", "bias_24h", "action"],
         }},
     },
     "required": ["market_view", "coins"],
@@ -62,9 +67,13 @@ def freeze(src=C.KNOWLEDGE, version=C.LEAGUE_VERSION, force=False):
     if os.path.exists(man_p) and not force:
         return json.load(open(man_p, encoding="utf-8"))
     os.makedirs(d, exist_ok=True)
-    files = set(COMMON_KNOWLEDGE) | {t for v in SCHOOL_TABS.values() for t in v}
     man = {"version": version, "frozen_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "files": {}}
-    for rel in sorted(files):
+    for fn in MEMORY_FILES:
+        dst = os.path.join(d, "knowledge", "memory", fn)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(os.path.join(MEMORY_DIR, fn), dst)
+        man["files"]["knowledge/memory/" + fn] = hashlib.sha256(open(dst, "rb").read()).hexdigest()
+    for rel in COMMON_KNOWLEDGE:
         dst = os.path.join(d, "knowledge", rel)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copyfile(os.path.join(src, rel), dst)
@@ -86,25 +95,37 @@ def _read(rel, version):
 
 def concepts_text(version):
     rows = [json.loads(l) for l in _read("knowledge/deep-read/concepts.jsonl", version).splitlines() if l.strip()]
+    return "\n".join(f"{r['id']} {r['name']}" for r in rows)
+
+
+def registry_text(version):
+    """Реестр правил Серёги компактно: id, правило, статус проверки, сверка с Lexx."""
     out = []
-    for r in rows:
-        al = ", ".join(r.get("aliases", [])[:4])
-        out.append(f"{r['id']} {r['name']}" + (f" ({al})" if al else ""))
+    for l in _read("knowledge/methods/serega-rules-registry.jsonl", version).splitlines():
+        if l.strip():
+            r = json.loads(l)
+            out.append(f"{r['id']}: {r['text']} [статус: {r.get('status') or '—'}"
+                       + (f"; Lexx: {str(r['lexx_check'])[:200]}" if r.get('lexx_check') else "") + "]")
     return "\n".join(out)
 
 
 def system_prompt(version=C.LEAGUE_VERSION):
-    return (_read("prompts/common.md", version)
-            + "\n\n---\n\n# Бриф знаний проекта (READER_BRIEF, замороженная копия)\n\n"
-            + _read("knowledge/READER_BRIEF.md", version)
-            + "\n\n---\n\n# Словарь понятий проекта (код, название, синонимы)\n\n" + concepts_text(version))
+    parts = [_read("prompts/common.md", version),
+             "# Бриф знаний проекта (READER_BRIEF)\n\n" + _read("knowledge/READER_BRIEF.md", version)]
+    for rel in ("brief/ict.md", "brief/ranges-phases.md", "brief/volume.md", "brief/ash-jay.md", "brief/nataly.md"):
+        parts.append(f"# Вкладка брифа {rel}\n\n" + _read("knowledge/" + rel, version))
+    parts.append("# Правила трейдера Серёги\n\n" + _read("knowledge/methods/serega-trader-rules.md", version))
+    parts.append("# Реестр правил Серёги со статусами проверки\n\n" + registry_text(version))
+    for fn in MEMORY_FILES:
+        parts.append(f"# Выводы проверок проекта ({fn})\n\n" + _read("knowledge/memory/" + fn, version))
+    parts.append("# Черепахи (тренд-следование, книга)\n\n" + _read("knowledge/books/turtles.md", version))
+    parts.append("# Индекс понятий проекта (код и название; коды — для поля concepts)\n\n" + concepts_text(version))
+    return "\n\n---\n\n".join(parts)
 
 
 def school_text(school, version=C.LEAGUE_VERSION):
-    parts = [_read(f"prompts/{school}.md", version)]
-    for rel in SCHOOL_TABS[school]:
-        parts.append(f"\n\n## Вкладка брифа: {rel} (замороженная копия)\n\n" + _read("knowledge/" + rel, version))
-    return "\n".join(parts)
+    return _read(f"prompts/{school}.md", version) + (
+        f"\n\nГлавная вкладка твоей школы в базе знаний выше: {SCHOOL_FOCUS[school]}.")
 
 
 def prompt_hash(school, version=C.LEAGUE_VERSION):
@@ -121,7 +142,8 @@ def user_content(snap, school, version=C.LEAGUE_VERSION):
                                                     "data": base64.b64encode(snap["images"][s]).decode()}})
     content.append({"type": "text", "text": "\n---\n\n" + school_text(school, version) + (
         f"\n\n---\n\nСделай прогноз по каждой из {len(snap['coins'])} монет снимка ({', '.join(snap['coins'])}) "
-        "строго по своей школе и по правилам лиги. Ответ — JSON по схеме.")})
+        "строго по своей школе и по правилам лиги. Для pass — только sym, bias_24h, action; thesis, invalidation, "
+        "concepts и геометрия — только для long/short. Ответ — JSON по схеме.")})
     return content
 
 

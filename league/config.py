@@ -19,7 +19,7 @@ MCAP_FILE = os.environ.get("LEAGUE_MCAP", os.path.join(_PAPER, "inputs", "mcap.j
 MACRO_FILE = os.environ.get("LEAGUE_MACRO", os.path.join(_PAPER, "inputs", "macro", "macro_calendar.csv"))
 
 # ---- расписание ----
-SLOT_HOURS = (0, 4, 8, 12, 16, 20)      # закрытия 4h свечей, UTC
+SLOT_HOURS = (0, 12)                    # ревью Fable 03.12: 2 слота в сутки (бюджет ≤5% недели); 1 слот при >5%, 3 при <3%
 SLOT_MAX_DELAY_MIN = 60                 # позже — пропуск, задним числом не догоняем
 
 # ---- вселенная ----
@@ -34,7 +34,7 @@ ALIAS = {"1000PEPE": "PEPE", "1000SHIB": "SHIB", "1000BONK": "BONK", "1000FLOKI"
          "1000LUNC": "LUNC", "1000XEC": "XEC", "1000CAT": "CAT", "1MBABYDOGE": "BABYDOGE"}
 
 # ---- снимок ----
-N_D, N_4H, N_1H, N_15M = 30, 36, 24, 12  # свечей каждого ТФ в тексте (длинная история — на графике)
+N_D, N_4H, N_1H = 20, 36, 24            # свечей каждого ТФ в тексте (длинная история — на графике); 15m убраны (Fable)
 PIVOT_K = 2                             # фрактал 2+2 (как mr-v0.2 и panel/nb.py)
 UNSWEPT_MAX_AGE = {"4h": 180, "1d": 120}
 
@@ -49,7 +49,7 @@ AGENT_TIMEOUT_S = 600
 AGENT_RETRIES = 1
 
 # ---- допустимые значения прогноза ----
-STOP_PCT_MIN, STOP_PCT_MAX = 0.005, 0.10
+STOP_PCT_MIN, STOP_PCT_MAX = 0.01, 0.10   # мин. 1%: издержки круга 0.14% <= 0.15R (ревью Fable)
 HORIZON_MIN_H, HORIZON_MAX_H = 4, 120
 LIMIT_VALID_MAX_H = 8
 PWIN_MIN, PWIN_MAX = 0.05, 0.95
@@ -67,4 +67,6 @@ CODE_TREND = {"stop_atr": 2.0, "target_r": 3.0, "horizon_h": 72}
 COMMITTEE_MIN = 3
 
 # ---- решение (SPEC §7) ----
-T_HOLM = 2.6
+T_MAIN = 2.25          # две главные метрики (M1 и M2 вместе), поправка на две
+T_MAIN_12W = 2.5       # продление до 12 недель — второй взгляд
+USAGE_FILE = os.environ.get("LEAGUE_USAGE", os.path.join(ROOT, "usage.md"))
