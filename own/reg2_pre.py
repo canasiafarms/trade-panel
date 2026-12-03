@@ -17,15 +17,31 @@ def btc_bars(rule="4h"):
     return b
 
 
-def b4_series(b, P=RL.DEFAULT, edge=None):
+def _px_overlap(A, B):
+    lo, hi = max(A["bot"], B["bot"]), min(A["top"], B["top"])
+    w = min(A["top"] - A["bot"], B["top"] - B["bot"])
+    return (hi - lo) / w if w > 0 else 0.0
+
+
+def b4_series(b, P=RL.DEFAULT, edge=None, dedupe=False, max_width=None):
+    """dedupe (правка 1 после графиков, 06 §«Правки»): дубль = более ранний действующий диапазон, пересекающийся
+    с главным больше чем на 50% по цене (от более узкого); тогда берётся более ранний. Причинная форма правила
+    «пересечение по времени жизни > 50%»: оба действуют на t, значит пересекаются по времени; цена отличает
+    дубль от вложенного диапазона другого уровня. max_width: вторичный вариант «ширина ≤ 20%» (top/bot − 1)."""
     h, l, c, v = (b[x].to_numpy(float) for x in "hlcv")
     R = RL.detect(h, l, c, v, P)
+    if max_width is not None:
+        R = [r for r in R if r["top"] / r["bot"] - 1 <= max_width]
     n = len(c)
     vote = np.zeros(n, int); inside = np.zeros(n, bool); conf = np.zeros(n, bool)
     for t in range(n):
         S = RL.main_range(R, t)
         if S is None:
             continue
+        if dedupe:
+            dups = [A for A in RL.active_at(R, t) if A["t_form"] < S["t_form"] and _px_overlap(A, S) > 0.5]
+            if dups:
+                S = min(dups, key=lambda A: A["t_form"])
         inside[t] = True
         if S["status"] != "confirmed":
             continue
@@ -87,6 +103,11 @@ def run():
     res["B4_4h_edge15_secondary"] = summarize(R4e, S4e, b4, 4)
     b1 = btc_bars("1h"); R1, S1 = b4_series(b1)
     res["B4_1h_secondary"] = summarize(R1, S1, b1, 1)
+    R4d, S4d = b4_series(b4, dedupe=True)
+    res["B4_4h_dedupe_main"] = summarize(R4d, S4d, b4, 4)
+    R4w, S4w = b4_series(b4, dedupe=True, max_width=0.20)
+    res["B4_4h_dedupe_width20_secondary"] = summarize(R4w, S4w, b4, 4)
+    S4d.to_csv(f"{OUT}/reg2_b4_4h_votes_dedupe.csv.gz")
     res["charts"] = charts(R4, b4)
     json.dump(res, open(f"{OUT}/reg2_pre_b4.json", "w"), indent=1, ensure_ascii=False)
     S4.to_csv(f"{OUT}/reg2_b4_4h_votes.csv.gz")
