@@ -25,30 +25,44 @@ def test_btc_struct_4h(n=40, seed=0):
     return bad, n
 
 
+def _perturb(x, frm, rng):
+    y = x.copy()
+    y[frm:] = y[frm:] * rng.uniform(0.5, 1.5, len(y) - frm)
+    return y
+
+
 def test_swing_beyond(n=40, seed=1):
+    """Аудит F6: будущее (бары ≥ j) портится шумом — результат не должен меняться. Контроль чувствительности:
+    порча прошлого (бары [j−300, j)) должна менять результат хотя бы иногда, иначе тест слепой."""
     Y = st1.Sym("ETHUSDT")
     rng = np.random.default_rng(seed)
-    bad = 0
+    bad = changed_past = 0
+    class Cut: pass
     for j in rng.integers(2000, len(Y.t) - 2000, n):
         e = Y.c[j - 1]; d = 1; s0 = e * 0.98
         a = st1.swing_beyond(Y, j, d, s0, e)
-        class Cut: pass
-        Z = Cut(); Z.t, Z.h, Z.l, Z.c = Y.t[:j], Y.h[:j], Y.l[:j], Y.c[:j]
-        b = st1.swing_beyond(Z, j, d, s0, e)
-        bad += int(not np.isclose(a, b))
+        Z = Cut(); Z.t = Y.t; Z.h, Z.l, Z.c = (_perturb(x, j, rng) for x in (Y.h, Y.l, Y.c))
+        bad += int(not np.isclose(a, st1.swing_beyond(Z, j, d, s0, e)))
+        W = Cut(); W.t = Y.t; W.c = Y.c; W.h = Y.h.copy(); W.l = Y.l.copy()
+        W.l[j - 300:j] = W.l[j - 300:j] * rng.uniform(0.97, 1.0, 300); W.h[j - 300:j] = np.maximum(W.h[j - 300:j], W.l[j - 300:j])
+        changed_past += int(not np.isclose(a, st1.swing_beyond(W, j, d, s0, e)))
+    assert changed_past > 0, "тест не чувствителен к прошлому"
     return bad, n
 
 
 def test_swing_d(n=40, seed=2):
+    """Аудит F6: дни > i портятся шумом — результат не должен меняться; порча прошлого должна его менять иногда."""
     C = pd.read_parquet("/mnt/project-files/data/panel/daily.parquet", columns=["sym", "day", "close"])
     cs = C[C.sym == "ETHUSDT"].sort_values("day").close.to_numpy(float)
     rng = np.random.default_rng(seed)
-    bad = 0
+    bad = changed_past = 0
     for i in rng.integers(100, len(cs) - 100, n):
         e = cs[i]; s0 = e * 0.95
         a = t1.swing_d(cs, i, 1, s0, e, 0.03)
-        b = t1.swing_d(cs[:i + 1], i, 1, s0, e, 0.03)
-        bad += int(not np.isclose(a, b))
+        bad += int(not np.isclose(a, t1.swing_d(_perturb(cs, i + 1, rng), i, 1, s0, e, 0.03)))
+        w = cs.copy(); w[i - 50:i] = w[i - 50:i] * rng.uniform(0.85, 1.0, 50)
+        changed_past += int(not np.isclose(a, t1.swing_d(w, i, 1, s0, e, 0.03)))
+    assert changed_past > 0, "тест не чувствителен к прошлому"
     return bad, n
 
 
