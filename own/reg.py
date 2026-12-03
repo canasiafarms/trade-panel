@@ -119,6 +119,34 @@ def day_tmain(x):
     return float(x.mean()) if n else float("nan"), n, (K.nw_t(x.to_numpy(), LAG_MAIN) if n > 2 else float("nan"))
 
 
+def week_block_se(x, lag=2):
+    """Решение Fable 03.12 (ветка аудита): величина — среднее по дням в рынке; ошибка — блоки-недели из сумм
+    отклонений дней недели от общего среднего, Ньюи–Уэст по неделям (лаг 2). Возвращает (se, se без NW)."""
+    x = pd.Series(x).dropna()
+    n = len(x)
+    if n < 3:
+        return float("nan"), float("nan")
+    e = x - x.mean()
+    S = e.groupby(K.week_key(x.index)).sum().sort_index().to_numpy()
+    v0 = (S @ S)
+    v = v0
+    for k in range(1, lag + 1):
+        v += 2 * (1 - k / (lag + 1)) * (S[k:] @ S[:-k])
+    return math.sqrt(max(v, 0)) / n, math.sqrt(v0) / n
+
+
+def t_counted(x):
+    """t в зачёт: меньшая по модулю из t_main (дни, NW 10) и недельных блоков с NW 2."""
+    x = pd.Series(x).dropna()
+    m, n, tm = day_tmain(x)
+    se2, se0 = week_block_se(x)
+    tb2 = m / se2 if se2 and se2 > 0 else float("nan")
+    tb0 = m / se0 if se0 and se0 > 0 else float("nan")
+    cands = [t for t in (tm, tb2) if t == t]
+    tc = min(cands, key=abs) if cands else float("nan")
+    return dict(mean=m, n_days=n, t_main=tm, t_week_blocks=tb0, t_week_blocks_nw2=tb2, t_counted=tc)
+
+
 def nw_se(x):
     x = pd.Series(x).dropna().to_numpy()
     t = K.nw_t(x, LAG_MAIN)
@@ -160,7 +188,7 @@ def eval_all(V, U, basket, tag):
         g = dday if nm == "all" else dday[dday.per == nm]
         mean, n, sd, t = K.block_t(g["diff"], g["wk"], lag=2, conservative=True)
         dm, dn, dt = day_tmain(g["diff"])
-        res[f"B_diff_{nm}"] = dict(diff_R_day=dm, n_days=dn, t_main=dt,
+        res[f"B_diff_{nm}"] = dict(counted=t_counted(g["diff"]), diff_R_day=dm, n_days=dn, t_main=dt,
                                    diff_R_week=mean, n_weeks=n, t_week=t, mde_R_week=K.mde(sd, n) if n > 2 else None,
                                    with_R=float(g.w.mean()), against_R=float(g.a.mean()))
     # без топ-3 монет по вкладу в «за»
@@ -176,9 +204,11 @@ def eval_all(V, U, basket, tag):
     m1, n1, s1, _ = K.block_t(b1_days, K.week_key(b1_days.index))
     se = np.sqrt(so ** 2 / no + s1 ** 2 / n1) if no > 2 and n1 > 2 else np.nan
     se_d = math.sqrt(nw_se(out_days) ** 2 + nw_se(b1_days) ** 2)
+    se_b = math.sqrt(week_block_se(out_days)[0] ** 2 + week_block_se(b1_days)[0] ** 2)
     res["H3"] = dict(out_R_day=float(out_days.mean()), budget1_R_day=float(b1_days.mean()),
                      diff_R_day=float(b1_days.mean() - out_days.mean()),
                      t_main=float((b1_days.mean() - out_days.mean()) / se_d) if se_d > 0 else None,
+                     t_week_blocks_nw2=float((b1_days.mean() - out_days.mean()) / se_b) if se_b > 0 else None,
                      n_days_out=int(out_days.notna().sum()), n_days_b1=int(b1_days.notna().sum()),
                      out_R_week=mo, budget1_R_week=m1, diff_R_week=m1 - mo,
                      t_week=(m1 - mo) / se if se and se > 0 else None, n_weeks_out=no, n_weeks_b1=n1)
@@ -228,7 +258,7 @@ def run():
         g = ds if nm == "all" else ds[ds.per == nm]
         mean, n, sd, t = K.block_t(g["diff"], g["wk"], lag=2, conservative=True)
         dm, dn, dt = day_tmain(g["diff"])
-        res[f"simple_BTC_D4H_{nm}"] = dict(diff_R_day=dm, n_days=dn, t_main=dt, diff_R_week=mean, n_weeks=n,
+        res[f"simple_BTC_D4H_{nm}"] = dict(counted=t_counted(g["diff"]), diff_R_day=dm, n_days=dn, t_main=dt, diff_R_week=mean, n_weeks=n,
                                            t_week=t, with_R=float(g.w.mean()), against_R=float(g.a.mean()))
     res["H4"] = boot_h4(dday, ds)
     Vs = votes(shift_days=90)
@@ -238,7 +268,7 @@ def run():
     for nm in ("all", "P1", "P2"):
         g = dss if nm == "all" else dss[dss.per == nm]
         dm, dn, dt = day_tmain(g["diff"])
-        res["neg_control"][f"simple_BTC_D4H_{nm}"] = dict(diff_R_day=dm, n_days=dn, t_main=dt)
+        res["neg_control"][f"simple_BTC_D4H_{nm}"] = dict(diff_R_day=dm, n_days=dn, t_main=dt, counted=t_counted(g["diff"]))
     # база A: недельная СУММА дохода (дни вне рынка = 0) — прежняя «средняя дневных по неделе» вводила в заблуждение
     pos = (V.side * V.budget).astype(float)
     pnl = pos * basket.ret.fillna(0) - pos * basket.fund.fillna(0) - K.COST_SIDE * pos.diff().abs().fillna(pos.abs())
