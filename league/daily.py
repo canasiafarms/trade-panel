@@ -94,6 +94,14 @@ NAMES = {"ict": "ICT", "range": "Диапазоны", "volume": "Объём", "t
          "lexx": "Lexx", "code_trend": "Правило кода", "committee": "Комитет"}
 
 
+BIG_WIN_R, BIG_LOSS_R, MAX_SHOWN = 10.0, -2.0, 3   # правило Серёги 03.12: только выдающиеся (≥ +10% депо при 1% риска или ≤ −2R)
+
+
+def standout(closed):
+    x = [c for c in closed if c["owner"] in C.SCHOOLS and (c["r_net"] >= BIG_WIN_R or c["r_net"] <= BIG_LOSS_R)]
+    return sorted(x, key=lambda c: -abs(c["r_net"]))[:MAX_SHOWN]
+
+
 def text(d):
     """Короткий русский блок для Telegram (≈10–15 строк)."""
     L = [f"🏟 Лига агентов, день {d['season_day']} сезона"]
@@ -108,8 +116,8 @@ def text(d):
         L.append("По школам (сделок): " + ", ".join(f"{NAMES[x['school']]} {x['trades']}" for x in s)
                  + f"; комитет {d['code_today']['committee']}, правило кода {d['code_today']['code_trend']}")
     if d["closed"]:
-        L.append(f"Закрылось сделок: {len(d['closed'])}")
-        for x in [c for c in d["closed"] if c["owner"] in C.SCHOOLS][:6]:
+        L.append(f"Закрылось сделок: {len(d['closed'])} (отдельно — только выдающиеся: ≥ +10R или ≤ −2R)")
+        for x in standout(d["closed"]):
             L.append(f"• {NAMES[x['owner']]}: {x['sym']} {x['side']}, {x['exit']}, {x['r_net']:+.2f}R за {x['hours']:.0f} ч"
                      + (f" — {x['thesis']}" if x["thesis"] else ""))
     else:
@@ -145,7 +153,7 @@ def evening(d):
         sr = sum(c["r_net"] for c in d["closed"] if c["owner"] in C.SCHOOLS)
         summ = f"Закрылось {closed_n}: " + ", ".join(f"{k} {v}" for k, v in ex.items()) + f"; школы в сумме {sr:+.1f}R"
         body = [x for x in body if not x.startswith("• ") and not x.startswith("Закрылось")]
-        exs = [_short(x, 150) for x in t if x.startswith("• ")][:1]
+        exs = [_short(x, 150) for x in t if x.startswith("• ")][:2]
         body = body[:2] + [summ] + exs + body[2:]
     body = [html.escape(x, quote=False) for x in body]          # тезисы агентов могут содержать < > &
     lines = ([head] + body)[:7] + ["<i>до 8 недель цифры по школам — шум; открытые прогнозы скрыты</i>"]
