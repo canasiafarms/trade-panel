@@ -261,7 +261,10 @@ def cell(F, sig_kinds=("real", "rejected", "shadow_rr")):
         m_x, n_x, sd_x, t_x = K.block_t(ex.R, ex.day, lag=7)
         mp = p[p.executed == 1].R.mean() if len(p) else np.nan
         out[nm] = dict(events=int(len(s)), executed=int(len(ex)), skipped=int(s.skip.sum()),
-                       per_event=m_ev, t_event=t_ev, per_exec=m_x, t_exec=t_x, per_exec_gross=float(ex.R_g.mean()),
+                       per_event=m_ev, t_event=t_ev, per_exec=m_x, t_exec=t_x,
+                       per_exec_gross=float(ex.groupby("day").R_g.mean().mean()) if len(ex) else np.nan,   # по дням, как per_exec
+                       per_exec_trade=float(ex.R.mean()), per_exec_gross_trade=float(ex.R_g.mean()),       # по сделкам
+                       n_exec_max_day=int(ex.groupby("day").size().max()) if len(ex) else 0,
                        mde_exec=K.mde(sd_x, n_x) if n_x > 2 else None, placebo_per_exec=float(mp),
                        n_days=n_x)
     return out
