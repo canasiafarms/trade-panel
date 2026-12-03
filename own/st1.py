@@ -146,19 +146,38 @@ def paired(T, P, entry_set, lag=12):
 
 
 def portfolio(T, var, risk=0.005, max_side=3, limits=True):
-    """Портфель по правилам проекта, сделки реализуются в момент выхода. Возвращает дневной P&L и метрики."""
+    """Портфель по правилам проекта. P&L сделки реализуется в момент её выхода; лимиты дня/недели/месяца и пауза
+    после стопа видят только уже закрытые к моменту входа сделки (исправление 03.12: раньше P&L писался в счётчики
+    в момент входа — подсмотр будущего)."""
+    import heapq
     X = T[(T["var"] == var)].sort_values("t")
     scale = risk / RISK
     open_ = {1: [], -1: []}
     day_loss_n, day_pnl, week_pnl, month_pnl = {}, {}, {}, {}
-    pause_until = -1
+    pend = []                      # (t_exit, seq, p, code)
+    st = {"pause": -1}
     taken = []
-    for r in X.itertuples():
+
+    def realize(upto):
+        while pend and pend[0][0] <= upto:
+            tx, _, p, code = heapq.heappop(pend)
+            xk = pd.Timestamp(tx, unit="ms")
+            xd, xw, xm = xk.normalize(), (xk.isocalendar()[0], xk.isocalendar()[1]), (xk.year, xk.month)
+            day_pnl[xd] = day_pnl.get(xd, 0) + p
+            week_pnl[xw] = week_pnl.get(xw, 0) + p
+            month_pnl[xm] = month_pnl.get(xm, 0) + p
+            if p < 0:
+                day_loss_n[xd] = day_loss_n.get(xd, 0) + 1
+                if code == -1:
+                    st["pause"] = max(st["pause"], tx + 3_600_000)
+
+    for k, r in enumerate(X.itertuples()):
+        realize(r.t)
         for s in (1, -1):
             open_[s] = [x for x in open_[s] if x > r.t]
         dk = pd.Timestamp(r.t, unit="ms")
         dkey, wkey, mkey = dk.normalize(), (dk.isocalendar()[0], dk.isocalendar()[1]), (dk.year, dk.month)
-        if limits and r.t < pause_until:
+        if limits and r.t < st["pause"]:
             continue
         if limits and (day_loss_n.get(dkey, 0) >= 3 or day_pnl.get(dkey, 0) <= -0.03 or week_pnl.get(wkey, 0) <= -0.06):
             continue
@@ -170,16 +189,8 @@ def portfolio(T, var, risk=0.005, max_side=3, limits=True):
             continue
         open_[r.d].append(r.t_exit)
         p = r.pct * sc
-        xk = pd.Timestamp(r.t_exit, unit="ms")
-        xd, xw, xm = xk.normalize(), (xk.isocalendar()[0], xk.isocalendar()[1]), (xk.year, xk.month)
-        day_pnl[xd] = day_pnl.get(xd, 0) + p
-        week_pnl[xw] = week_pnl.get(xw, 0) + p
-        month_pnl[xm] = month_pnl.get(xm, 0) + p
-        if p < 0:
-            day_loss_n[xd] = day_loss_n.get(xd, 0) + 1
-            if r.code == -1:
-                pause_until = r.t_exit + 3_600_000
-        taken.append((xk, p, r.liq))
+        heapq.heappush(pend, (r.t_exit, k, p, r.code))
+        taken.append((pd.Timestamp(r.t_exit, unit="ms"), p, r.liq))
     if not taken:
         return {}
     P = pd.DataFrame(taken, columns=["t", "p", "liq"]).set_index("t").sort_index()
