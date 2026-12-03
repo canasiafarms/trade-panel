@@ -33,8 +33,22 @@ def derive(d, code_hash):
     d["R_net"] = d["R"]
     d["closed_by_stop"] = (d["exit_reason"] == "stop").astype(np.int8)
     d["stop_time"] = np.where(d["closed_by_stop"] == 1, d["exit_time"], np.nan)   # время бара, где сработал исходный стоп
+    d["target1"] = [_target1(t, e, s_, dr) for t, e, s_, dr in zip(d["tps"], d["plan_entry"], d["stop"], d["direction"])]
     d["code_hash"] = code_hash
     return d
+
+
+def _target1(tps, entry, stop, direction):
+    """Первая цель в цене из строки tps ('1.1Rx0.1' — кратное R от плановой цены входа, '38275.1x0.5' — цена)."""
+    try:
+        first = str(tps).split(";")[0].split("x")[0]
+        if first.endswith("R"):
+            k = float(first[:-1])
+            risk = abs(float(entry) - float(stop))
+            return float(entry) + (k * risk if direction == "long" else -k * risk)
+        return float(first)
+    except (ValueError, TypeError):
+        return np.nan
 
 
 def snapshot(d):
@@ -66,6 +80,8 @@ def main():
     if not a.no_snapshot:
         sn = snapshot(d)
         sn.to_parquet(os.path.join(a.out, "setups_snapshot.parquet"), index=False)
+        d = d.merge(sn[["id", "f_btc_regime"]].rename(columns={"f_btc_regime": "regime_d4h"}), on="id", how="left")
+        d.to_parquet(os.path.join(a.out, "setups.parquet"), index=False)
         meta["snapshot_cols"] = int(sn.shape[1] - 1)
     with open(os.path.join(a.out, "meta.json"), "w") as f:
         json.dump(meta, f, ensure_ascii=False, indent=1, default=str)
