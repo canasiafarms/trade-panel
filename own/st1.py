@@ -139,7 +139,11 @@ def simulate(S, n=HOLD):
     rows = []
     n_bad_fill = [0]
     n_ladder = {"ok": 0, "bad": {}}
+    chunks = []                                        # строки по монетам → DataFrame (память: dict на строку дорог)
     for sym, g in S.groupby("symbol"):
+        if rows:
+            chunks.append(pd.DataFrame(rows))
+            rows = []
         if not has15(sym):
             continue
         Y = Sym(sym)
@@ -194,7 +198,9 @@ def simulate(S, n=HOLD):
                                  t_exit=int(Y.t[jx]), liq=int(code == -1), risk_pct=EM))
     print(f"simulate: пропущено из-за цены входа вне бара исполнения / нет бара: {n_bad_fill[0]}; лесенка: {n_ladder}", flush=True)
     LADDER_STATS.update(n_ladder)
-    return pd.DataFrame(rows)
+    if rows:
+        chunks.append(pd.DataFrame(rows))
+    return pd.concat(chunks, ignore_index=True) if chunks else pd.DataFrame()
 
 
 def _wide(T):
