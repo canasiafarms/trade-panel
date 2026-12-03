@@ -40,6 +40,13 @@ def main():
           f"{len(OU.tb_names())} вариантов.", "",
           "| колонка | описание |", "|---|---|",
           f"| y_fund_fallback | {FE.DOC.get('y_fund_fallback', '')} |"]
+    from . import daily as DA
+    if os.path.exists(p):
+        DA.symbol_daily("BTCUSDT")
+    L += ["", "## Дневная панель (data/panel/daily.parquet)", "",
+          "Строка = (sym, day), day — открытие дня 00:00 UTC (мс). Признаки d_* — на закрытии дня. "
+          "Исходы dy_* — будущее.", "", "| колонка | описание |", "|---|---|"]
+    L += [f"| {k} | {v} |" for k, v in DA.DDOC.items()]
     with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "FEATURES.md"), "w") as f:
         f.write("\n".join(L) + "\n")
 

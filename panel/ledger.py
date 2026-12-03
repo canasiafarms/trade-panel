@@ -53,7 +53,12 @@ def log_trial(kind, spec, result, who="", hypothesis="", prereg_id="", note=""):
     rec = dict(id=rid, utc=now.isoformat(), kind=kind, who=who, hypothesis=hypothesis, prereg_id=prereg_id,
                spec=spec, spec_hash=spec_hash(spec), result=result, note=note, code=_git_sha(),
                panel=C.PANEL_VERSION)
-    _write("trials" if kind in COUNTED_KINDS else "selftest", rid, rec)
+    if kind in COUNTED_KINDS:
+        _write("trials", rid, rec)
+    else:   # плацебо и самопроверки — одной строкой в общий файл, чтобы не плодить файлы в папке проекта
+        os.makedirs(LEDGER_DIR, exist_ok=True)
+        with open(os.path.join(LEDGER_DIR, "selftest.jsonl"), "a") as f:
+            f.write(json.dumps(rec, ensure_ascii=False, default=str) + "\n")
     return rid
 
 

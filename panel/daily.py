@@ -13,7 +13,7 @@
 import argparse, glob, os, time
 from concurrent.futures import ProcessPoolExecutor
 import numpy as np, pandas as pd
-from . import config as C, nb, features as FE
+from . import config as C, nb, features as FE, rng
 
 H, D = FE.H, FE.D
 DKS = np.array([0.5, 1.0, 2.0])          # 0.5–2 ATR D ≈ 2–10% у альтов: покрывает стопы 3–8% Серёги
@@ -231,6 +231,19 @@ def symbol_daily(sym, parq=C.PARQ, closed_ms=None):
         F[f"dy_tb_{nm}"] = Rd[:, j]
         F[f"dy_tbc_{nm}"] = cd[:, j]
     F["delisted"] = np.full(n, int(delisted), np.int8)
+    # --- диапазон по Данику (1h, range-lexx-v1.1): состояние на закрытии дня + события за день
+    RF = rng.range_features(h1, l1, c1, g["v"].to_numpy(float))
+    lasth = np.r_[np.where(np.diff(b))[0], len(b) - 1]
+    for k_ in ("f_rng_status", "f_rng_n_active", "f_rng_pos", "f_rng_width", "f_rng_age_h", "f_rng_dist_bot_atr",
+               "f_rng_dist_top_atr", "f_rng_touch_bot", "f_rng_touch_top", "f_rng_springs", "f_rng_upthrusts",
+               "f_rng_spring_no_top", "f_rng_upthrust_no_bot"):
+        dk = "d_" + k_[2:]
+        ddoc(dk, rng.DOC[k_] + " — на закрытии дня")
+        F[dk] = RF[k_][lasth]
+    for k_, sgn, dk in (("f_rng_entry", 1, "d_rng_spring_ret_n"), ("f_rng_entry", -1, "d_rng_upthrust_ret_n"),
+                        ("f_rng_break", 1, "d_rng_break_up_n"), ("f_rng_break", -1, "d_rng_break_dn_n")):
+        ddoc(dk, f"Сколько раз за день {rng.DOC[k_].split(':')[0].lower()} = {sgn:+d}")
+        F[dk] = pd.Series((RF[k_] == sgn).astype(np.float32)).groupby(b).sum().to_numpy(np.float32)
     out = pd.DataFrame(F)
     for col in out.columns:
         if out[col].dtype == np.float64 and col not in ("close", "qv", "d_oi_usd", "d_turnover_med30"):

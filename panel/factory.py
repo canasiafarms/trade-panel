@@ -282,3 +282,35 @@ def placebo_block(outcomes, n=500, on_share=0.08, mean_days=5, seed=0, cooldown_
                          fp_t2=float(np.mean(a > 2)), fp_t3=float(np.mean(a > 3)),
                          sd_t_nw=float(np.nanstd(tn)), fp_t2_nw=float(np.nanmean(b > 2)), fp_t3_nw=float(np.nanmean(b > 3))))
     return pd.DataFrame(rows)
+
+
+def enrich(signals, t_col="t_decision", sym_col="sym", hourly=True, daily=True, P=None, daily_path=None):
+    """Стандарт фабрики (решение Серёги 03.12): любой прогон пишет сигналы с ключом (монета, момент решения, мс UTC),
+    а снимок рынка берётся из панелей присоединением, без пересчёта. Добавили колонку в панель — старые прогоны
+    обогащаются заново этим же вызовом.
+    Часовая строка: последний час, ЗАКРЫТЫЙ к моменту решения (ts = floor(t/1ч)·1ч − 1ч);
+    дневная: последний закрытый день (day = floor(t/сутки)·сутки − сутки). Исходы y_*/dy_* не присоединяются.
+    Поиск по этим признакам — только через evaluate() (журнал попыток) и на открытом периоде."""
+    s = signals.copy()
+    t = s[t_col].astype("int64").to_numpy()
+    s["_ts"] = t // H * H - H
+    s["_day"] = t // (24 * H) * (24 * H) - 24 * H
+    con = duckdb.connect()
+    con.register("sig", s[[sym_col, "_ts", "_day"]].drop_duplicates())
+    out = s
+    if hourly:
+        P = P or panel()
+        cols = [c for c in P.columns() if c.startswith("f_")]
+        P.con.register("sig", s[[sym_col, "_ts"]].drop_duplicates().rename(columns={sym_col: "sym_", "_ts": "ts_"}))
+        h = P.sql(f"SELECT sig.sym_, sig.ts_, {', '.join('p.' + c for c in cols)} FROM sig "
+                  f"JOIN p ON p.sym = sig.sym_ AND p.ts = sig.ts_")
+        out = out.merge(h.rename(columns={"sym_": sym_col, "ts_": "_ts"}), on=[sym_col, "_ts"], how="left")
+    if daily:
+        dp = daily_path or os.path.join(C.PANEL, "daily.parquet")
+        if not os.path.exists(dp):
+            dp = os.path.join(C.DURABLE, "daily.parquet")
+        dcols = [c for c in duckdb.sql(f"DESCRIBE SELECT * FROM '{dp}'").df()["column_name"] if c.startswith("d_")]
+        d = con.execute(f"SELECT sig.{sym_col} AS sym_, sig._day, {', '.join('d.' + c for c in dcols)} FROM sig "
+                        f"JOIN '{dp}' d ON d.sym = sig.{sym_col} AND d.day = sig._day").df()
+        out = out.merge(d.rename(columns={"sym_": sym_col}), on=[sym_col, "_day"], how="left")
+    return out.drop(columns=["_ts", "_day"])
