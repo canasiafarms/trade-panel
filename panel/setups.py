@@ -96,15 +96,18 @@ def main():
             meta["by_strategy_real"][k] = meta["by_strategy_real"].get(k, 0) + int(v)
         print(tag, len(d), flush=True)
         del d, sn
+    # хранилище проекта не держит файлы > ~500 МБ: выкладка по прогонам, папка на файл-тип
+    import shutil
     con = duckdb.connect()
-    con.execute("SET memory_limit='6GB'; SET preserve_insertion_order=false")
-    for pre, name in (("s", "setups"), ("n", "setups_snapshot"), ("z", "setups_zones")):
-        src = os.path.join(a.work, f"{pre}_*.parquet")
-        dst = os.path.join(a.out, f"{name}.parquet")
-        con.execute(f"COPY (SELECT * FROM read_parquet('{src}', union_by_name=true)) TO '{dst}.tmp' (FORMAT parquet, COMPRESSION zstd)")
-        os.replace(dst + ".tmp", dst)
-    nd = con.execute(f"SELECT count(*) - count(DISTINCT uid) FROM '{os.path.join(a.out, 'setups.parquet')}'").fetchone()[0]
+    nd = con.execute(f"SELECT count(*) - count(DISTINCT uid) FROM '{os.path.join(a.work, 's_*.parquet')}'").fetchone()[0]
     assert nd == 0, "uid не уникален"
+    for pre, name in (("s", "setups"), ("n", "snapshot"), ("z", "zones")):
+        dd = os.path.join(a.out, name)
+        os.makedirs(dd, exist_ok=True)
+        for f in sorted(os.listdir(a.work)):
+            if f.startswith(pre + "_") and f.endswith(".parquet"):
+                shutil.copyfile(os.path.join(a.work, f), os.path.join(dd, f[len(pre) + 1:]))
+    meta["layout"] = "setups/<run>.parquet, snapshot/<run>.parquet, zones/<run>.parquet; соединять по uid"
     with open(os.path.join(a.out, "meta.json"), "w") as f:
         json.dump(meta, f, ensure_ascii=False, indent=1, default=str)
     print(json.dumps(meta, ensure_ascii=False, default=str))
