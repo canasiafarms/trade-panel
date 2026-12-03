@@ -3,8 +3,8 @@
 Вход: реестры backtest_registry.sqlite прогонов A (2021–2023) и B (2024–2026).
 Выход (DURABLE/setups/):
   setups.parquet          — все записи реестра (real / rejected / shadow_rr / placebo / confluence) + производные поля;
-  setups_snapshot.parquet — id + снимок панелей на момент решения (factory.enrich: f_* последнего закрытого часа,
-                            d_* последнего закрытого дня); соединять по id. Пересобирается без перепрогона движка.
+  setups_snapshot.parquet — uid + снимок панелей на момент решения (factory.enrich: f_* последнего закрытого часа,
+                            d_* последнего закрытого дня); соединять по uid (id движка не уникален). Пересобирается без перепрогона движка.
 Запуск: python -m panel.setups RUN_A_DIR [RUN_B_DIR ...] --hash 72be0cf2a4a6
 """
 import argparse, json, os, sqlite3, time
@@ -35,6 +35,9 @@ def derive(d, code_hash):
     d["stop_time"] = np.where(d["closed_by_stop"] == 1, d["exit_time"], np.nan)   # время бара, где сработал исходный стоп
     d["target1"] = [_target1(t, e, s_, dr) for t, e, s_, dr in zip(d["tps"], d["plan_entry"], d["stop"], d["direction"])]
     d["code_hash"] = code_hash
+    # id движка не уникален (~0.1%: разные сетапы одной стратегии в один момент с разными уровнями) -> uid
+    n = d.groupby("id").cumcount()
+    d["uid"] = np.where(n == 0, d["id"], d["id"] + "#" + n.astype(str))
     return d
 
 
@@ -53,9 +56,9 @@ def _target1(tps, entry, stop, direction):
 
 def snapshot(d):
     from . import factory as FX
-    s = d[["id", "symbol", "t_decision"]].rename(columns={"symbol": "sym"})
+    s = d[["uid", "symbol", "t_decision"]].rename(columns={"symbol": "sym"})
     e = FX.enrich(s, t_col="t_decision", sym_col="sym")
-    keep = ["id"] + [c for c in e.columns if c.startswith(("f_", "d_"))]
+    keep = ["uid"] + [c for c in e.columns if c.startswith(("f_", "d_"))]
     return e[keep]
 
 
@@ -80,7 +83,7 @@ def main():
     if not a.no_snapshot:
         sn = snapshot(d)
         sn.to_parquet(os.path.join(a.out, "setups_snapshot.parquet"), index=False)
-        d = d.merge(sn[["id", "f_btc_regime"]].rename(columns={"f_btc_regime": "regime_d4h"}), on="id", how="left")
+        d = d.merge(sn[["uid", "f_btc_regime"]].rename(columns={"f_btc_regime": "regime_d4h"}), on="uid", how="left")
         d.to_parquet(os.path.join(a.out, "setups.parquet"), index=False)
         meta["snapshot_cols"] = int(sn.shape[1] - 1)
     zt = zone_touches(d)
@@ -90,9 +93,6 @@ def main():
         json.dump(meta, f, ensure_ascii=False, indent=1, default=str)
     print(json.dumps(meta, ensure_ascii=False, default=str))
 
-
-if __name__ == "__main__":
-    main()
 
 
 # ---------------- касания зоны входа на 4h и D (заявка ветки стратегий 03.12, правила R01/R12 «нетронутый уровень») ----
@@ -127,7 +127,7 @@ def zone_touches(d, parq=C.PARQ):
         k = pd.read_parquet(p, columns=["ts", "o", "h", "l", "c"]).drop_duplicates("ts").sort_values("ts")
         z = np.array([_zone(r) for _, r in g[["m_entry_zone", "m_key_level"]].iterrows()], float).reshape(-1, 2)
         t = g["t_decision"].to_numpy(np.int64)
-        res = {"id": g["id"].to_numpy()}
+        res = {"uid": g["uid"].to_numpy()}
         for tf, (P, W) in ZONE_TF.items():
             b = k.assign(b=k.ts // P * P).groupby("b").agg(h=("h", "max"), l=("l", "min"), c=("c", "last"))
             bt = b.index.to_numpy(np.int64)
@@ -157,3 +157,7 @@ def zone_touches(d, parq=C.PARQ):
             res.update({f"zt_n_{tf}": n_, f"zt_last_ago_{tf}": la, f"zt_first_ago_{tf}": fa, f"zt_now_{tf}": now})
         out.append(pd.DataFrame(res))
     return pd.concat(out, ignore_index=True)
+
+
+if __name__ == "__main__":
+    main()
