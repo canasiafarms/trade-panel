@@ -27,6 +27,12 @@ def pass1_one(args):
         last = int(aux["ts"][-1])
         delisted = last < closed_ms() - 48 * H
         y = OU.compute(aux, len(df), delisted)
+        nt = (df["f_tradable"] == 0).to_numpy()          # исходы только для торгуемых часов (аудит 03.12)
+        for c_ in y.columns:
+            if c_.startswith("y_tbc_"):
+                y.loc[nt, c_] = -9
+            elif c_.startswith("y_"):
+                y.loc[nt, c_] = np.nan
         df = pd.concat([df.reset_index(drop=True), y], axis=1)
         df["delisted"] = np.int8(delisted)
         os.makedirs(outdir, exist_ok=True)

@@ -232,6 +232,16 @@ def symbol_daily(sym, parq=C.PARQ, closed_ms=None):
         F[f"dy_tb_{nm}"] = Rd[:, j]
         F[f"dy_tbc_{nm}"] = cd[:, j]
     F["delisted"] = np.full(n, int(delisted), np.int8)
+    # исходы только для торгуемых дней (аудит 03.12: на днях без оборота ATR ~1e-7 и |R| астрономический)
+    nt = F["d_tradable"] == 0
+    for k_ in list(F):
+        if k_.startswith("dy_"):
+            v_ = np.asarray(F[k_]).copy()
+            if k_.startswith("dy_tbc_"):
+                v_[nt] = -9
+            else:
+                v_ = v_.astype(float); v_[nt] = np.nan
+            F[k_] = v_
     # --- свечи, фигуры Нисона, индикаторы Элдера на D
     for k_, v_ in CA.candle_feats(o, h, l, c, gd["v"].to_numpy(float)).items():
         ddoc(f"d_cD_{k_}", "D: " + CA.DOC[k_])
