@@ -111,3 +111,37 @@ def b3_share():
         out[per] = dict(share_days_vote=float((vote[m] != 0).mean()), n_days=int((vote[m] != 0).sum()),
                         n_shock_days=int(shock[m].sum()))
     return out
+
+
+BG = "/mnt/project-files/data/background"
+
+
+def b1_b2_votes():
+    """B1: среднее индекса страха и жадности за D−7…D−1 ≤ 25 → −1, ≥ 75 → +1.
+    B2: изменение общего объёма стейблкоинов за 30 дней на конец D−1, перцентиль среди своих значений за 365 дней
+    (включая текущее) ≥ 0.80 → +1, ≤ 0.20 → −1. Вторичное: запаздывание 3 дня."""
+    days = pd.date_range("2020-12-01", "2026-12-03", freq="D")
+    f = pd.read_csv(f"{BG}/fng.csv", parse_dates=["date"]).set_index("date").value.reindex(
+        pd.date_range("2018-02-01", "2026-12-03"))
+    f7 = f.shift(1).rolling(7, min_periods=5).mean()
+    b1 = pd.Series(np.select([f7 <= 25, f7 >= 75], [-1, 1], 0), index=f7.index).reindex(days)
+    s = pd.read_csv(f"{BG}/stables.csv", parse_dates=["date"]).set_index("date").total_usd
+    ch = s.pct_change(30)
+    pr = ch.rolling(365, min_periods=300).apply(lambda x: (x <= x[-1]).mean(), raw=True)
+    out = {}
+    for lag, nm in ((1, "B2"), (3, "B2_lag3_secondary")):
+        p_ = pr.shift(lag)
+        out[nm] = pd.Series(np.select([p_ >= 0.8, p_ <= 0.2], [1, -1], 0), index=p_.index).reindex(days).fillna(0)
+    out["B1"] = b1.fillna(0)
+    return out
+
+
+def shares(votes):
+    res = {}
+    for nm, v in votes.items():
+        r = {}
+        for per, (a, z) in (("P1", K.P1), ("P2", K.P2)):
+            x = v[(v.index >= pd.Timestamp(a)) & (v.index <= pd.Timestamp(z))]
+            r[per] = dict(nonzero=float((x != 0).mean()), plus=float((x == 1).mean()), minus=float((x == -1).mean()), n=int(len(x)))
+        res[nm] = r
+    return res
