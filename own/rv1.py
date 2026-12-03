@@ -64,7 +64,7 @@ def load_fund(sym):
         if os.path.exists(p):
             f = pd.read_parquet(p) if p.endswith(".parquet") else pd.read_pickle(p)
             if isinstance(f, pd.DataFrame):
-                f = f.set_index(f.columns[0])[f.columns[-1]] if f.shape[1] > 1 else f.iloc[:, 0]
+                f = f.set_index("ts")["rate"] if {"ts", "rate"} <= set(f.columns) else f.iloc[:, 0]
             return f
     return None
 
@@ -86,7 +86,7 @@ class Sym:
             self.ft, self.fr = f.index.to_numpy(np.int64), f.to_numpy(float)
 
     def fund(self, a, b):
-        m = (self.ft > a) & (self.ft <= b)
+        m = (self.ft > a) & (self.ft < b)                # расчёты строго внутри удержания (конвенция панели)
         return float(self.fr[m].sum())
 
 
