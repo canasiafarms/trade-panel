@@ -58,10 +58,10 @@ def week_stats(U, score, side, mask, name):
         for nm in ("all", "P1", "P2"):
             sel = per.index if nm == "all" else per.index[per == nm]
             s = spread.reindex(sel).dropna()
-            m, n, sd, t = K.block_t(s.to_numpy(), np.arange(len(s)))
+            m, n, sd, t = K.block_t(s.to_numpy(), np.arange(len(s)), lag=2, conservative=True)
             tv = top_vs_ew.reindex(sel).dropna()
             icn = ic.reindex(sel).dropna()
-            mi, ni, sdi, ti = K.block_t(icn.to_numpy(), np.arange(len(icn)))
+            mi, ni, sdi, ti = K.block_t(icn.to_numpy(), np.arange(len(icn)), lag=2, conservative=True)
             r[nm] = dict(spread=m, t=t, n_weeks=n, mde=K.mde(sd, n) if n > 2 else None,
                          top_vs_ew=float(tv.mean()), ic=mi, t_ic=ti, mde_ic=K.mde(sdi, ni) if ni > 2 else None)
         r["quintile_means"] = {str(int(k)): float(v) for k, v in W.mean().items()}

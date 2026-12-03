@@ -24,7 +24,7 @@ def fund_flags():
     return D
 
 
-def _excess_t(df, ycol, flag, by):
+def _excess_t(df, ycol, flag, by, lag=10):
     """Разница «перегрет − остальные» внутри групп by; t по дням (среднее избытка за день = наблюдение)."""
     base = df[~df[flag]].groupby(by)[ycol].mean().rename("base")
     h = df[df[flag]].join(base, on=by)
@@ -32,7 +32,7 @@ def _excess_t(df, ycol, flag, by):
     out = {}
     for nm in ("all", "P1", "P2"):
         g = h if nm == "all" else h[h.per == nm]
-        m, n, sd, t = K.block_t(g.ex.to_numpy(), g.date.dt.normalize().to_numpy())
+        m, n, sd, t = K.block_t(g.ex.to_numpy(), g.date.dt.normalize().to_numpy(), lag=lag)
         out[nm] = dict(n=int(len(g)), n_days=n, excess_R=m, t_day=t, mde_R=K.mde(sd, n) if n > 2 else None,
                        hot_R=float(g[ycol].mean()) if len(g) else None)
     if len(h):
@@ -78,8 +78,8 @@ def setups_base(F, S):
     res = {"n_signals": int(len(S)), "regime_col": reg_col}
     L = S[S.direction == "long"]
     Sh = S[S.direction == "short"]
-    res["L"] = _excess_t(L, "R", "hot_L", ["strategy", reg_col])
-    res["S"] = _excess_t(Sh, "R", "hot_S", ["strategy", reg_col])
+    res["L"] = _excess_t(L, "R", "hot_L", ["strategy", reg_col], lag=8)
+    res["S"] = _excess_t(Sh, "R", "hot_S", ["strategy", reg_col], lag=8)
     return res
 
 

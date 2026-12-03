@@ -200,8 +200,8 @@ def cell(F, sig_kinds=("real", "rejected", "shadow_rr")):
         g = F[F.per == nm]
         s, p = g[g.kind.isin(sig_kinds)], g[g.kind == "placebo"]
         ex = s[s.executed == 1]
-        m_ev, n_ev, sd_ev, t_ev = K.block_t(s.R, s.day)
-        m_x, n_x, sd_x, t_x = K.block_t(ex.R, ex.day)
+        m_ev, n_ev, sd_ev, t_ev = K.block_t(s.R, s.day, lag=7)
+        m_x, n_x, sd_x, t_x = K.block_t(ex.R, ex.day, lag=7)
         mp = p[p.executed == 1].R.mean() if len(p) else np.nan
         out[nm] = dict(events=int(len(s)), executed=int(len(ex)), skipped=int(s.skip.sum()),
                        per_event=m_ev, t_event=t_ev, per_exec=m_x, t_exec=t_x, per_exec_gross=float(ex.R_g.mean()),
@@ -260,7 +260,7 @@ def run():
         r = {}
         for nm in ("P1", "P2"):
             hh = h[h.per == nm]
-            m, n, sd, t = K.block_t(hh.ex, hh.date.dt.normalize())
+            m, n, sd, t = K.block_t(hh.ex, hh.date.dt.normalize(), lag=7)
             r[nm] = dict(n=int(len(hh)), excess_R=m, t_day=t, mde=K.mde(sd, n) if n > 2 else None)
         res[f"A4_{fam}"] = r
         t = r["P1"]["t_day"]
@@ -269,7 +269,7 @@ def run():
     C = control_a3(S)
     if len(C):
         C["day"] = pd.to_datetime(C.t, unit="ms").dt.normalize()
-        m, n, sd, t = K.block_t(C.R, C.day)
+        m, n, sd, t = K.block_t(C.R, C.day, lag=7)
         res["A3_control_P1"] = dict(n=int(len(C)), per_exec=m, t=t, per_exec_gross=float(C.R_g.mean()))
     # часть Б: совпадение знаков переворота до издержек
     agree = {st: (np.sign(res["B_flip_by_type"][st]["P1"]["per_exec_gross"]) == PRED_FLIP_SIGN[st])

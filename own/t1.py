@@ -258,7 +258,7 @@ def run():
             g = TT[m & ((TT.per == per) if per != "all" else True)]
             if not len(g):
                 continue
-            mean, nw, sd, t = K.block_t(g.R, g.wk)
+            mean, nw, sd, t = K.block_t(g.R, g.wk, lag=2, conservative=True)
             res[f"trades_{leg}_{per}"] = dict(n=int(len(g)), mean_R=float(g.R.mean()), mean_R_gross=float(g.R_gross.mean()),
                                               median_R=float(g.R.median()), win=float((g.R > 0).mean()),
                                               t_week=t, n_weeks=nw, mde_R=K.mde(sd, nw) if nw > 2 else None,

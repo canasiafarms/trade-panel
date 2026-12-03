@@ -44,14 +44,37 @@ def week_key(dates):
     return (iso["year"].astype(int) * 100 + iso["week"].astype(int)).to_numpy()
 
 
-def block_t(values, blocks):
-    """Среднее блоков (день или неделя) = одно наблюдение. Возвращает (среднее блоков, n блоков, sd, t)."""
-    s = pd.Series(np.asarray(values, float)).groupby(np.asarray(blocks)).mean().dropna()
+def nw_t(x, lag):
+    """t среднего с поправкой Ньюи–Уэста (веса Бартлетта), как panel.factory.nw_t."""
+    x = np.asarray(x, float)
+    x = x[~np.isnan(x)]
+    n = len(x)
+    if n < 3:
+        return float("nan")
+    e = x - x.mean()
+    v = (e @ e) / n
+    for k in range(1, min(lag, n - 1) + 1):
+        v += 2 * (1 - k / (lag + 1)) * (e[k:] @ e[:-k]) / n
+    return float(x.mean() / math.sqrt(v / n)) if v > 0 else float("nan")
+
+
+def block_t(values, blocks, lag=0, conservative=False):
+    """Среднее блоков (день или неделя) = одно наблюдение. Возвращает (среднее блоков, n блоков, sd, t).
+    lag > 0 — t_main: Ньюи–Уэст по ряду блоков в порядке времени (v1.0 §0.5; для дней лаг = срок исхода + 5).
+    conservative — меньшая из простой t и Ньюи–Уэста (недельные блоки без перекрытия, лаг 2)."""
+    s = pd.Series(np.asarray(values, float)).groupby(np.asarray(blocks)).mean().dropna().sort_index()
     n = len(s)
     if n < 3:
         return float(s.mean()) if n else float("nan"), n, float("nan"), float("nan")
     sd = float(s.std(ddof=1))
-    return float(s.mean()), n, sd, float(s.mean() / (sd / math.sqrt(n))) if sd > 0 else float("nan")
+    t = float(s.mean() / (sd / math.sqrt(n))) if sd > 0 else float("nan")
+    if lag > 0:
+        tn = nw_t(s.to_numpy(), lag)
+        if conservative:
+            t = t if (tn != tn) else (min(t, tn) if t >= 0 else max(t, tn))
+        else:
+            t = tn
+    return float(s.mean()), n, sd, t
 
 
 def mde(sd_block, n_blocks, t=3.0):

@@ -120,7 +120,7 @@ def eval_all(V, U, basket, tag):
     # H-REG-1: дневной доход базы A на днях в рынке, t по неделям
     for nm, m in (("all", np.ones(len(V), bool)), ("P1", per == "P1"), ("P2", per == "P2")):
         mm = m & inm.to_numpy()
-        mean, n, sd, t = K.block_t(pnl[mm], wk[mm])
+        mean, n, sd, t = K.block_t(pnl[mm], wk[mm], lag=2, conservative=True)
         res[f"A_{nm}"] = dict(mean_day_pct=100 * float(pnl[mm].mean()), week_mean_pct=100 * mean, n_weeks=n,
                               t_week=t, mde_week_pct=100 * K.mde(sd, n) if n > 2 else None,
                               sharpe=K.sharpe_daily(pnl[m]), gross_mean_day_pct=100 * float(gross[mm].mean()),
@@ -142,7 +142,7 @@ def eval_all(V, U, basket, tag):
     dday["per"] = K.period_of(dday.index)
     for nm in ("all", "P1", "P2"):
         g = dday if nm == "all" else dday[dday.per == nm]
-        mean, n, sd, t = K.block_t(g["diff"], g["wk"])
+        mean, n, sd, t = K.block_t(g["diff"], g["wk"], lag=2, conservative=True)
         res[f"B_diff_{nm}"] = dict(diff_R=mean, n_weeks=n, t_week=t, mde_R=K.mde(sd, n) if n > 2 else None,
                                    with_R=float(g.w.mean()), against_R=float(g.a.mean()))
     # без топ-3 монет по вкладу в «за»
@@ -203,7 +203,7 @@ def run():
     ds = simple_spread(UU)
     for nm in ("all", "P1", "P2"):
         g = ds if nm == "all" else ds[ds.per == nm]
-        mean, n, sd, t = K.block_t(g["diff"], g["wk"])
+        mean, n, sd, t = K.block_t(g["diff"], g["wk"], lag=2, conservative=True)
         res[f"simple_BTC_D4H_{nm}"] = dict(diff_R=mean, n_weeks=n, t_week=t, with_R=float(g.w.mean()),
                                            against_R=float(g.a.mean()))
     res["H4"] = boot_h4(dday, ds)

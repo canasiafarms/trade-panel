@@ -10,9 +10,10 @@ from . import sim15 as Z
 from .rv1 import load_setups, Sym, FAM, holm
 
 OUT = os.environ.get("OWN_OUT", "/mnt/project-files/reports/strategies-2026-12-03/out")
-HOLD = 288                     # 72 ч
+HOLD = 7 * 96                  # 7 дней (v1.0 [F: B5]); 72 ч — вторичное
+HOLD2 = 288
 EM = 0.08                      # аварийный стоп S5 и расстояние для размера S6
-LEV, MMR = 5.0, 0.005          # S6: изолированная маржа, плечо 5×, поддерживающая маржа 0.5%
+LEV, MMR = 5.0, 0.02           # S6: изолированная маржа, плечо 5×, поддерживающая маржа осторожно 2% (v1.0) → ликвидация ≈ −18%
 RISK = 0.01
 VARS = ("S1", "S2", "S3", "S4", "S5", "S6")
 
@@ -56,7 +57,7 @@ def one(Y, j0, d, e, st, tg, n=HOLD):
     return px, jx, code, fs
 
 
-def simulate(S):
+def simulate(S, n=HOLD):
     rows = []
     for sym, g in S.groupby("symbol"):
         if not os.path.exists(f"{os.environ.get('PAPER_CACHE', '/home/user/paper_cache')}/k15/{sym}.pkl"):
@@ -76,7 +77,7 @@ def simulate(S):
             base = dict(id=r.id, kind=r.kind, strategy=r.strategy, fam=r.fam, symbol=sym, d=d, t=int(r.t_ms),
                         stop_pct=dist / e)
             for v, st in stops.items():
-                x = one(Y, j0, d, e, st, tg)
+                x = one(Y, j0, d, e, st, tg, n)
                 if x is None:
                     continue
                 px, jx, code, fs = x
@@ -85,7 +86,7 @@ def simulate(S):
                                  liq=0, risk_pct=abs(e - st) / e))
             # S6: без стопа, номинал = 1% / 8%, ликвидация при ходе −(1/LEV − MMR)
             liq = e * (1 - d * (1 / LEV - MMR))
-            x = one(Y, j0, d, e, liq, tg)
+            x = one(Y, j0, d, e, liq, tg, n)
             if x is not None:
                 px, jx, code, fs = x
                 notional = RISK / EM
@@ -99,29 +100,50 @@ def simulate(S):
     return pd.DataFrame(rows)
 
 
-def paired(T, entry_set):
-    out, pv = {}, {}
+def _wide(T):
     W = T.pivot_table(index=["id"], columns="var", values="pct", aggfunc="first")
     meta = T.drop_duplicates("id").set_index("id")[["t", "kind"]]
     W = W.join(meta)
     W["date"] = pd.to_datetime(W.t, unit="ms")
     W["per"] = K.period_of(W.date)
     W["day"] = W.date.dt.normalize()
+    return W
+
+
+def paired(T, P, entry_set, lag=12):
+    """v1.0 [F: B5]: вариант проходит, если (1) свой средний результат > 0, t_main > 2; (2) «вариант − S1» у сигналов
+    больше той же разницы у placebo на ≥ 0.05% депо, t_main > 3 (ряд по дням: разница сигналов − разница плацебо)."""
+    out, pv = {}, {}
+    W, WP = _wide(T), _wide(P) if len(P) else None
     for v in VARS[1:]:
         r = {}
         for nm in ("P1", "P2"):
             g = W[(W.per == nm) & W[v].notna() & W["S1"].notna()]
             diff = g[v] - g["S1"]
-            m, n, sd, t = K.block_t(diff, g.day)
-            r[nm] = dict(n=int(len(g)), diff_pct=100 * m, t_day=t, mde_pct=100 * K.mde(sd, n) if n > 2 else None,
-                         mean_var_pct=100 * float(g[v].mean()), mean_S1_pct=100 * float(g["S1"].mean()))
+            m, n, sd, t = K.block_t(diff, g.day, lag=lag)
+            mo, no, sdo, to = K.block_t(g[v], g.day, lag=lag)
+            rr = dict(n=int(len(g)), diff_pct=100 * m, t_diff=t, mde_pct=100 * K.mde(sd, n) if n > 2 else None,
+                      own_pct=100 * mo, t_own=to, mean_S1_pct=100 * float(g["S1"].mean()))
+            if WP is not None:
+                gp = WP[(WP.per == nm) & WP[v].notna() & WP["S1"].notna()]
+                ds = diff.groupby(g.day).mean()
+                dp = (gp[v] - gp["S1"]).groupby(gp.day).mean()
+                j = pd.concat([ds.rename("s"), dp.rename("p")], axis=1).dropna()
+                mx, nx, sdx, tx = K.block_t((j.s - j.p).to_numpy(), j.index.to_numpy(), lag=lag)
+                rr.update(placebo_diff_pct=100 * float(dp.mean()) if len(dp) else None, excess_pct=100 * mx, t_excess=tx,
+                          n_days_both=nx)
+            ok1 = rr["own_pct"] > 0 and (to == to and to > 2)
+            ok2 = rr.get("excess_pct") is not None and rr["excess_pct"] >= 0.05 and (rr.get("t_excess", float("nan")) or 0) > 3
+            rr["verdict_raw"] = ("зарабатывает и лучше S1 сверх плацебо" if ok1 and ok2 else
+                                 "теряет меньше за счёт размера и издержек" if m > 0 else "не лучше")
+            r[nm] = rr
         out[v] = r
-        t = r["P1"]["t_day"]
+        t = r["P1"].get("t_excess", float("nan"))
         pv[f"{entry_set}_{v}"] = float(1 - stats.norm.cdf(t)) if t == t else 1.0
     return out, pv
 
 
-def portfolio(T, var, risk=0.005, max_side=3):
+def portfolio(T, var, risk=0.005, max_side=3, limits=True):
     """Портфель по правилам проекта, сделки реализуются в момент выхода. Возвращает дневной P&L и метрики."""
     X = T[(T["var"] == var)].sort_values("t")
     scale = risk / RISK
@@ -134,11 +156,11 @@ def portfolio(T, var, risk=0.005, max_side=3):
             open_[s] = [x for x in open_[s] if x > r.t]
         dk = pd.Timestamp(r.t, unit="ms")
         dkey, wkey, mkey = dk.normalize(), (dk.isocalendar()[0], dk.isocalendar()[1]), (dk.year, dk.month)
-        if r.t < pause_until:
+        if limits and r.t < pause_until:
             continue
-        if day_loss_n.get(dkey, 0) >= 3 or day_pnl.get(dkey, 0) <= -0.03 or week_pnl.get(wkey, 0) <= -0.06:
+        if limits and (day_loss_n.get(dkey, 0) >= 3 or day_pnl.get(dkey, 0) <= -0.03 or week_pnl.get(wkey, 0) <= -0.06):
             continue
-        mp = month_pnl.get(mkey, 0)
+        mp = month_pnl.get(mkey, 0) if limits else 0.0
         if mp <= -0.15:
             continue
         sc = scale * (0.5 if mp <= -0.10 else 1.0)
@@ -172,29 +194,30 @@ def portfolio(T, var, risk=0.005, max_side=3):
 def run():
     assert os.path.exists("/mnt/project-files/reports/strategies-2026-12-03/00-prereg-v1.0.md"), "запись не заморожена"
     os.makedirs(OUT, exist_ok=True)
-    S = load_setups()
-    if "in_prereg150" in S:
-        S = S[S.in_prereg150 == 1]
-    T = simulate(S)
-    T.to_csv(os.path.join(OUT, "st1_trades.csv.gz"), index=False)
+    S = load_setups()                      # вселенная прогона панели (198 монет в P1), не prereg150 (v1.0 [F: B3])
     res, pv = {}, {}
-    sig = T[T.kind != "placebo"]
-    for fam in ("L", "M"):
-        o, p = paired(sig[sig.fam == fam], f"E-{fam}")
-        res[f"paired_E-{fam}"] = o
-        pv.update(p)
-        o2, _ = paired(T[(T.kind == "placebo") & (T.fam == fam)], f"placebo-{fam}")
-        res[f"paired_placebo_E-{fam}"] = o2
-        res[f"portfolio_E-{fam}"] = {}
-        for v in VARS:
-            for nm, (a, b) in (("P1", K.P1), ("P2", K.P2)):
-                aa, bb = (pd.Timestamp(x).value // 10 ** 6 for x in (a, b))
-                X = sig[(sig.fam == fam) & (sig.t >= aa) & (sig.t <= bb + 86_400_000)]
-                pr = portfolio(X, v)
-                if pr:
-                    res[f"portfolio_E-{fam}"][f"{v}_{nm}"] = pr[0]
-                    pr[1].to_csv(os.path.join(OUT, f"st1_monthly_E-{fam}_{v}_{nm}.csv"), index=False)
+    for tag, n in (("main_7d", HOLD), ("sec_72h", HOLD2)):
+        T = simulate(S, n)
+        T.to_csv(os.path.join(OUT, f"st1_trades_{tag}.csv.gz"), index=False)
+        sig, plc = T[T.kind != "placebo"], T[T.kind == "placebo"]
+        for fam in ("L", "M"):
+            o, p = paired(sig[sig.fam == fam], plc[plc.fam == fam], f"E-{fam}")
+            res[f"{tag}_paired_E-{fam}"] = o
+            if tag == "main_7d":
+                pv.update(p)
+            for lim in ((True, False) if tag == "main_7d" else (True,)):
+                key = f"{tag}_portfolio_E-{fam}" + ("" if lim else "_nolimits")
+                res[key] = {}
+                for v in VARS:
+                    for nm, (a, b) in (("P1", K.P1), ("P2", K.P2)):
+                        aa, bb = (pd.Timestamp(x).value // 10 ** 6 for x in (a, b))
+                        X = sig[(sig.fam == fam) & (sig.t >= aa) & (sig.t <= bb + 86_400_000)]
+                        pr = portfolio(X, v, limits=lim)
+                        if pr:
+                            res[key][f"{v}_{nm}"] = pr[0]
+                            pr[1].to_csv(os.path.join(OUT, f"st1_monthly_{key}_{v}_{nm}.csv"), index=False)
     res["holm_P1_setups"] = holm(pv)
+    res["note"] = "E-T1 — отдельным прогоном t1.simulate_coin(stop_mode=S1..S6)"
     with open(os.path.join(OUT, "st1_result.json"), "w") as f:
         json.dump(res, f, ensure_ascii=False, indent=1, default=float)
     print(json.dumps(res, ensure_ascii=False, indent=1, default=float))
