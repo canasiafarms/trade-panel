@@ -24,6 +24,8 @@ def _ms(s):
 
 
 class Panel:
+    kind = "hourly"
+
     def __init__(self, panel_dir=C.PANEL, final=False):
         pat = "panel_final_*.parquet" if final else "panel_*.parquet"
         files = sorted(f for f in glob.glob(os.path.join(panel_dir, pat)) if final or "final" not in f)
@@ -46,7 +48,38 @@ class Panel:
         return self.sql("DESCRIBE p")["column_name"].tolist()
 
 
+class DailyPanel(Panel):
+    """Дневная панель тем же интерфейсом: ts = day (открытие дня, мс UTC), режим BTC = структура BTC на D
+    (d_btc_struct, подставляется как f_btc_regime), база по умолчанию DAILY_BASE."""
+    kind = "daily"
+
+    def __init__(self, path=None):
+        path = path or os.path.join(C.PANEL, "daily.parquet")
+        if not os.path.exists(path):
+            path = os.path.join(C.DURABLE, "daily.parquet")
+        self.con = duckdb.connect()
+        self.con.execute("SET threads=4")
+        self.con.execute(f"CREATE VIEW p AS SELECT *, day AS ts, d_btc_struct AS f_btc_regime FROM read_parquet('{path}')")
+        mx = self.con.execute("SELECT max(ts) FROM p").fetchone()[0]
+        assert mx < _ms(C.CLOSED_FROM), "в открытой панели строки закрытого периода"
+
+
+DAILY_BASE = "d_univ = 1 AND d_tradable = 1"
 _PANEL = None
+_DPANEL = None
+
+
+def daily_panel():
+    global _DPANEL
+    if _DPANEL is None:
+        _DPANEL = DailyPanel()
+    return _DPANEL
+
+
+def evaluate_daily(name, where, side, outcome, who, hypothesis="", base_where=DAILY_BASE, cooldown_h=24, **kw):
+    """evaluate() на дневной панели: исходы dy_*, признаки d_*, режим BTC = структура D."""
+    return evaluate(name, where, side, outcome, who, hypothesis, base_where=base_where, cooldown_h=cooldown_h,
+                    P=kw.pop("P", None) or daily_panel(), **kw)
 
 
 def panel():
@@ -145,7 +178,7 @@ def evaluate(name, where, side, outcome, who, hypothesis="", base_where=BASE_WHE
     P = P or panel()
     sgn = 1 if side == "L" else -1
     ycol = outcome
-    yexpr = outcome if not outcome.startswith("y_ret") else f"{sgn} * {outcome}"
+    yexpr = outcome if not outcome.startswith(("y_ret", "dy_ret")) else f"{sgn} * {outcome}"
     cols = f"sym, ts, f_btc_regime, {yexpr} AS y"
     q_sig = f"SELECT {cols} FROM p WHERE ({base_where}) AND ({where}) AND {outcome} IS NOT NULL"
     sig = thin(P.sql(q_sig), cooldown_h).rename(columns={"y": ycol})
@@ -170,7 +203,8 @@ def evaluate(name, where, side, outcome, who, hypothesis="", base_where=BASE_WHE
     res["n_trials_total"] = N
     res["t_required_bonferroni"] = t_required(N)
     res["t_required_fable"] = 3.0
-    spec = dict(where=where, side=side, outcome=outcome, base_where=base_where, cooldown_h=cooldown_h)
+    spec = dict(where=where, side=side, outcome=outcome, base_where=base_where, cooldown_h=cooldown_h,
+                panel=getattr(P, "kind", "hourly"))
     if log:
         res["trial_id"] = L.log_trial(kind, spec, res, who=who, hypothesis=hypothesis, note=note)
     return res
@@ -210,7 +244,7 @@ def placebo_fast(outcomes, n=2000, frac=0.003, seed=0, cooldown_h=24, base_where
     rows = []
     for oc in outcomes:
         side = "S" if "_S_" in oc else "L"
-        sg = -1 if (side == "S" and oc.startswith("y_ret")) else 1
+        sg = -1 if (side == "S" and oc.startswith(("y_ret", "dy_ret"))) else 1
         df = P.sql(f"SELECT sym, ts, coalesce(f_btc_regime, -9) AS regime, {sg} * {oc} AS y FROM p "
                    f"WHERE ({base_where}) AND {oc} IS NOT NULL")
         base = df.groupby("regime")["y"].mean()
@@ -248,7 +282,7 @@ def placebo_block(outcomes, n=500, on_share=0.08, mean_days=5, seed=0, cooldown_
     p_on = p_off * on_share / (1 - on_share)        # вход во «вкл», чтобы доля вкл была on_share
     for oc in outcomes:
         side = "S" if "_S_" in oc else "L"
-        sg = -1 if (side == "S" and oc.startswith("y_ret")) else 1
+        sg = -1 if (side == "S" and oc.startswith(("y_ret", "dy_ret"))) else 1
         df = P.sql(f"SELECT sym, ts, coalesce(f_btc_regime, -9) AS regime, {sg} * {oc} AS y FROM p "
                    f"WHERE ({base_where}) AND {oc} IS NOT NULL ORDER BY sym, ts")
         base = df.groupby("regime")["y"].mean()
@@ -296,7 +330,7 @@ def enrich(signals, t_col="t_decision", sym_col="sym", hourly=True, daily=True, 
     s["_ts"] = t // H * H - H
     s["_day"] = t // (24 * H) * (24 * H) - 24 * H
     con = duckdb.connect()
-    con.register("sig", s[[sym_col, "_ts", "_day"]].drop_duplicates())
+    con.register("sig", s[[sym_col, "_day"]].drop_duplicates())   # по одному ключу (монета, день): без размножения строк
     out = s
     if hourly:
         P = P or panel()
@@ -313,4 +347,5 @@ def enrich(signals, t_col="t_decision", sym_col="sym", hourly=True, daily=True, 
         d = con.execute(f"SELECT sig.{sym_col} AS sym_, sig._day, {', '.join('d.' + c for c in dcols)} FROM sig "
                         f"JOIN '{dp}' d ON d.sym = sig.{sym_col} AND d.day = sig._day").df()
         out = out.merge(d.rename(columns={"sym_": sym_col}), on=[sym_col, "_day"], how="left")
+    assert len(out) == len(s), "enrich размножил строки"
     return out.drop(columns=["_ts", "_day"])
