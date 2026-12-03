@@ -27,6 +27,11 @@
 - S2: случайные контроли SEL2 — в двух пулах (топ-40 дня d−1 и все сигналы, как SEL1); нужно выше 95-го перцентиля в обоих.
 - S3: «знак без самого крупного генератора» в SEL1 — условие H-SEL-1 (плюс).
 - R_net = NaN отбрасывается до единиц, число печатается.
+Решения Fable 20r (H4, H6, H9), до исходов: плацебо движка остаётся зачётным; добавлено второе зачётное плацебо u7
+(панель, placebo_u7.parquet, ряд u7: случайная свеча за всю историю монеты; связь по uid; R_net, не R_net_tgt_taker;
+среднее 3 розыгрышей, затем по единице) — нужно > 0 у обоих. m7 — описательно. Покрытие u7 печатается (< 95% —
+пометка). Геометрия u7 другая (7 дней, исходный стоп, первая цель). SEL2: t по недельным суммам отклонений (как REG v1.1)
+— описательно; если зачётное t ≥ 3, а оно < 2 — пометка «неустойчиво к единице блока».
 """
 import json, os, sys, datetime as dt
 import numpy as np, pandas as pd, pyarrow.parquet as pq
@@ -39,6 +44,7 @@ SET = os.environ.get("SETUPS", S1.SET)
 LAG = 8
 N_DRAW = int(os.environ.get("SEL_NDRAW", "1000"))
 P2_END = pd.Timestamp(K.P2[1])
+PU7 = os.environ.get("SEL_PU7", "/mnt/project-files/data/panel/setups/placebo_u7/placebo_u7.parquet")
 GEN = ["ash", "clarence", "ob_nf_vgt2", "ob_nf_vmax", "storyline_v2", "ict_fvg", "ict_ote", "pa_breakout", "range"]
 
 
@@ -70,7 +76,11 @@ def load(synth=None):
     sig["A2"] = (sig.K5 & sig.K6p.astype(bool) & sig.K7 & (kk >= 3)).astype(bool)       # SEL2 А″, m* = 3
     sig["A1p"] = (sig.n_ok_p == 7)                                                        # А′, описательно
     sig["u_prev"] = sig.u_prev.astype(bool)
-    return sig, pla
+    pu = pd.read_parquet(PU7, columns=["uid", "row", "R_net"])
+    if synth is not None:
+        pu["R_net"] = np.random.default_rng(int(synth) + 1).normal(-0.12, 1.7, len(pu))   # синтетика
+    pu = pu.groupby(["row", "uid"]).R_net.mean()
+    return sig, pla, pu
 
 
 def units(g):
@@ -173,6 +183,28 @@ def ctl_gen_side_month(g_cls, g_all, rng):
                 pass_=bool(cls_mean > np.percentile(draws, 95)))
 
 
+def ctl_pu(g_cls, pu, row):
+    """Плацебо панели (u7/m7) по uid: среднее розыгрышей → по единице; разность класс − плацебо > 0."""
+    pm = pu.loc[row] if row in pu.index.get_level_values(0) else pd.Series(dtype=float)
+    x = g_cls[["unit", "uid", "R_net"]].copy()
+    x["P"] = pm.reindex(x.uid).to_numpy()
+    cov = float(x.P.notna().mean()) if len(x) else float("nan")
+    x = x[x.P.notna()]
+    u = x.groupby("unit").agg(R=("R_net", "mean"), P=("P", "mean"))
+    return dict(row=row, coverage_signals=cov, coverage_flag=bool(cov < 0.95), n_units=int(len(u)),
+                cls_R=float(u.R.mean()) if len(u) else float("nan"), placebo_R=float(u.P.mean()) if len(u) else float("nan"),
+                diff=float((u.R - u.P).mean()) if len(u) else float("nan"),
+                pass_=bool(len(u) and (u.R - u.P).mean() > 0))
+
+
+def t_weeksum(u):
+    """H9 (описательно): t по недельным суммам отклонений дневных средних (как REG v1.1), NW 2."""
+    from .reg import week_block_se
+    day = u.groupby("date").R.mean()
+    se2, _ = week_block_se(day, lag=2)
+    return float(day.mean() / se2) if se2 and se2 > 0 else float("nan")
+
+
 def ctl_placebo(g_cls, pla):
     pm = pla.groupby(["run", "placebo_of"]).R_net.mean()
     x = g_cls[["unit", "run", "id", "R_net"]].copy()
@@ -186,13 +218,15 @@ def ctl_placebo(g_cls, pla):
 
 
 # ---------- утверждения ----------
-def claim(g_cls, g_all, pla, rng, counted, gens_drop, g_all2=None):
+def claim(g_cls, g_all, pla, rng, counted, gens_drop, g_all2=None, pu=None):
     u = units(g_cls)
     ua = units(g_all)
     r = {"all": desc(u), "P1": desc(u[u.per == "P1"]), "P2": desc(u[u.per == "P2"])}
     if counted:
         tc, tm, tw = t_counted(u)
         r["t_counted"], r["t_main"], r["t_week"] = tc, tm, tw
+        r["t_weeksum_desc"] = t_weeksum(u)
+        r["flag_unstable_block"] = bool(tc == tc and tc >= 3 and not (r["t_weeksum_desc"] >= 2))
     else:
         tc = r["all"].get("t_main", float("nan"))
         r["t_counted"] = tc
@@ -206,6 +240,9 @@ def claim(g_cls, g_all, pla, rng, counted, gens_drop, g_all2=None):
     r["ctl_day_side"] = ctl_same_day_side(u, ua, rng)
     r["ctl_gen_side_month"] = ctl_gen_side_month(g_cls, g_all, rng)
     r["ctl_placebo"] = ctl_placebo(g_cls, pla)
+    if pu is not None:
+        r["ctl_u7"] = ctl_pu(g_cls, pu, "u7")
+        r["ctl_m7_desc"] = ctl_pu(g_cls, pu, "m7")
     if g_all2 is not None:
         r["ctl_day_side_allpool"] = ctl_same_day_side(u, units(g_all2), rng)
         r["ctl_gen_side_month_allpool"] = ctl_gen_side_month(g_cls, g_all2, rng)
@@ -243,14 +280,14 @@ def run():
         assert os.environ.get("SEL_RUN") == "journal", "исходы только после строки журнала 07.12: SEL_RUN=journal"
         assert dt.date.today() >= dt.date(2026, 12, 7), "журнал 07.12 ещё не наступил"
     rng = np.random.default_rng(20261207)
-    sig, pla = load(synth)
+    sig, pla, pu = load(synth)
     res = {"mode": "synthetic" if synth is not None else "real", "n_signals": int(len(sig))}
     allu = sig
     top40 = sig[sig.u_prev]
     # ---- SEL1 ----
     A = sig[sig.A]
     lg1 = largest_gen(A) if len(A) else None
-    h1 = claim(A, allu, pla, rng, counted=False, gens_drop=[lg1] if lg1 else [])
+    h1 = claim(A, allu, pla, rng, counted=False, gens_drop=[lg1] if lg1 else [], pu=pu)
     h1["largest_gen"] = lg1
     h1["pass"] = bool(h1["all"].get("mean_R", -9) >= 0.15 and (h1["t_counted"] or 0) > 3
                       and h1["P1"].get("mean_R", -9) > 0 and h1["P2"].get("mean_R", -9) > 0
@@ -272,7 +309,7 @@ def run():
     res["H_SEL_3"] = dict(all=desc(units(off)), A=desc(units(off[off.A])))
     # ---- SEL2 ----
     A2 = sig[sig.A2]
-    h3 = claim(A2, top40, pla, rng, counted=True, gens_drop=["clarence"], g_all2=allu)     # S2: оба пула
+    h3 = claim(A2, top40, pla, rng, counted=True, gens_drop=["clarence"], g_all2=allu, pu=pu)     # S2: оба пула
     c = h3["drop_gen"]["clarence"]
     h3["pass_conditions"] = dict(
         mean_ge_015=h3["all"].get("mean_R", -9) >= 0.15, t_counted_gt3=(h3["t_counted"] or 0) > 3,
@@ -282,14 +319,14 @@ def run():
         ctl_day_side=h3["ctl_day_side"]["pass_"], ctl_gen_side_month=h3["ctl_gen_side_month"]["pass_"],
         ctl_day_side_allpool=h3["ctl_day_side_allpool"]["pass_"],
         ctl_gen_side_month_allpool=h3["ctl_gen_side_month_allpool"]["pass_"],
-        ctl_placebo=h3["ctl_placebo"]["pass_"])
+        ctl_placebo=h3["ctl_placebo"]["pass_"], ctl_u7=h3["ctl_u7"]["pass_"])          # H4/H6: оба плацебо
     res["H_SEL2_1"] = h3
     # Holm (SEL2 G2/G3: p по зачётному t; H-SEL-1 и H-SEL-2 на t_main)
     hol = K_holm({"H_SEL_1": h1["p"], "H_SEL_2": h2["p"], "H_SEL2_1": h3["p"]})
     res["holm"] = hol
     res["verdict"] = {
         "H_SEL_1": bool(h1["pass"] and h1["ctl_day_side"]["pass_"] and h1["ctl_gen_side_month"]["pass_"]
-                        and h1["ctl_placebo"]["pass_"] and hol["H_SEL_1"]["pass_holm"]),     # сдвиг режима — ниже (S1)
+                        and h1["ctl_placebo"]["pass_"] and h1["ctl_u7"]["pass_"] and hol["H_SEL_1"]["pass_holm"]),     # сдвиг режима — ниже (S1)
         "H_SEL_2": bool(h2["pass_"] and hol["H_SEL_2"]["pass_holm"]),
         "H_SEL2_1": bool(all(h3["pass_conditions"].values()) and hol["H_SEL2_1"]["pass_holm"]),
     }
