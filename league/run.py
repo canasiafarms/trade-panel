@@ -84,9 +84,12 @@ def run_slot(src, slot_ms, now_ms, db, log, schools=C.SCHOOLS, test=False):
     first, rest = schools[0], list(schools[1:])
 
     def one(s):
+        log(f"{s}: думает…")
         r = agents.call(snap, s)
         r["finished_ms"] = clock()
+        log(f"{s}: ответ за {r['duration_s']} с" if r["ok"] else f"{s}: нет ответа ({r['error']})")
         return s, r
+    log(f"школы: {', '.join(schools)}; {first} первой (пишет общий кэш), остальные параллельно")
     res.update([one(first)])
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max(1, len(rest))) as ex:
