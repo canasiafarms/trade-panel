@@ -28,7 +28,14 @@ PAUSE_MS = 3_600_000
 def load_setups():
     f = os.path.join(SETUPS, "setups.parquet")          # прогон ветки панели; setups_snapshot.parquet — признаки, не сделки
     fs = [f] if os.path.exists(f) else sorted(x for x in glob.glob(os.path.join(SETUPS, "*.parquet")) if "snapshot" not in x)
-    S = pd.concat([pd.read_parquet(x) for x in fs], ignore_index=True)
+    cols = os.environ.get("OWN_SETUP_COLS")                 # экономия памяти: только нужные колонки
+    if cols:
+        import pyarrow.parquet as pq
+        have = set(pq.read_schema(fs[0]).names)
+        cols = [c for c in cols.split(",") if c in have]
+        S = pd.concat([pd.read_parquet(x, columns=cols) for x in fs], ignore_index=True)
+    else:
+        S = pd.concat([pd.read_parquet(x) for x in fs], ignore_index=True)
     S = S[S["kind"].isin(["real", "rejected", "shadow_rr", "placebo"])]
     if "uid" in S:                       # id движка не уникален (190 случаев в A), ключ — uid ветки панели
         S["id_engine"] = S["id"]
