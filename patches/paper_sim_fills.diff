@@ -1,0 +1,39 @@
+--- /home/user/run/paper/sim.py	2026-12-03 10:51:24.712684449 +0000
++++ /home/user/run/paper2/sim.py	2026-12-03 13:07:55.438683102 +0000
+@@ -215,6 +215,7 @@
+     if sig.entry_type == "market":
+         p = sig.orders[0][0] * (1 + d * C.SLIPPAGE)
+         pos = orders[0]["q"]; cost_basis = p * pos; orders[0]["filled"] = True
++        orders[0]["fill_t"] = int(ct[sig.i]); orders[0]["fill_px"] = float(p)   # инструментирование
+         fees += p * pos * FT
+         first_fill_i = full_fill_i = sig.i; nfill = 1
+         risk_filled = pos * abs(p - stop0)
+@@ -295,6 +296,7 @@
+                         fee_r = FM
+                     if hit:
+                         od["filled"] = True
++                        od["fill_t"] = int(ct[i]); od["fill_px"] = float(px)   # инструментирование (только запись)
+                         pos += od["q"]; cost_basis += px * od["q"]
+                         fees += px * od["q"] * fee_r
+                         risk_filled += od["q"] * abs(px - stop0)
+@@ -356,6 +358,7 @@
+                         for od in orders:
+                             if not od["filled"]:
+                                 od["cancelled"] = True   # остаток сетки отменяется после сброса
++                                od["cancel_t"] = int(ct[i])   # инструментирование
+                     if rule.get("stop_to_be") and pos > 0:
+                         pending_stop = avg() * (1 + d * C.BE_OFFSET)
+                     if pos <= 0:
+@@ -403,7 +406,11 @@
+                 reason = "cancel_invalidated"; exit_i = i; break
+         i += 1
+ 
+-    res = dict(fills_n=nfill, fill_depth=nfill, tp_hits=sum(tp_done), funding_est=funding_est,
++    _ex_t = int(ct[min(exit_i, n - 1)]) if (reason is not None and exit_i is not None) else None
++    res_fills = ";".join(f"{od['p']}x{od['q']}@" + (f"{od['fill_t']}:{od['fill_px']}" if od.get("filled") and "fill_t" in od
++                         else ("cancel:" + str(od.get("cancel_t", _ex_t))) if not od.get("filled") else "filled")
++                         for od in orders)
++    res = dict(fills_detail=res_fills, fills_end_t=_ex_t, fills_n=nfill, fill_depth=nfill, tp_hits=sum(tp_done), funding_est=funding_est,
+                stop_plan_final=stop0, tp_plan_final=[tp.get("price") for tp in tps],
+                mgmt_cuts=";".join(cuts), mgmt_cuts_n=len(cuts), trail_moved=trail_moved)
+     if first_fill_i is None:
