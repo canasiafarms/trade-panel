@@ -189,9 +189,10 @@ def ctl_pu(g_cls, pu, row):
     x = g_cls[["unit", "uid", "R_net"]].copy()
     x["P"] = pm.reindex(x.uid).to_numpy()
     cov = float(x.P.notna().mean()) if len(x) else float("nan")
+    cov_u = float(x.groupby("unit").P.apply(lambda v: v.notna().any()).mean()) if len(x) else float("nan")
     x = x[x.P.notna()]
     u = x.groupby("unit").agg(R=("R_net", "mean"), P=("P", "mean"))
-    return dict(row=row, coverage_signals=cov, coverage_flag=bool(cov < 0.95), n_units=int(len(u)),
+    return dict(row=row, coverage_signals=cov, coverage_units=cov_u, coverage_flag=bool(cov_u < 0.95), n_units=int(len(u)),
                 cls_R=float(u.R.mean()) if len(u) else float("nan"), placebo_R=float(u.P.mean()) if len(u) else float("nan"),
                 diff=float((u.R - u.P).mean()) if len(u) else float("nan"),
                 pass_=bool(len(u) and (u.R - u.P).mean() > 0))
@@ -281,7 +282,13 @@ def run():
         assert dt.date.today() >= dt.date(2026, 12, 7), "журнал 07.12 ещё не наступил"
     rng = np.random.default_rng(20261207)
     sig, pla, pu = load(synth)
-    res = {"mode": "synthetic" if synth is not None else "real", "n_signals": int(len(sig))}
+    res = {"mode": "synthetic" if synth is not None else "real", "n_signals": int(len(sig)),
+           "header_notes": [
+               "Плацебо u7 есть только у kind=real (как и плацебо движка): разность класс − u7 считается на подвыборке "
+               "real-сигналов класса, cls_R в ctl_u7 — среднее этой подвыборки (аудит 19b U1, U5).",
+               "Геометрия u7 другая: 7 дней, исходный стоп, первая цель, вход по рынку (Fable 20r H6).",
+               "SEL2: недельное t — равновзвешенное среднее дневных средних (G3); t по недельным суммам отклонений — "
+               "описательно (H9); «только строже» верно относительно t_main."]}
     allu = sig
     top40 = sig[sig.u_prev]
     # ---- SEL1 ----
@@ -357,6 +364,10 @@ def run():
     fn = f"{OUT}/sel/sel_result{'_synth' + synth if synth is not None else ''}.json"
     with open(fn, "w") as f:
         json.dump(res, f, ensure_ascii=False, indent=1, default=float)
+    for h in ("H_SEL_1", "H_SEL2_1"):
+        c = res[h]["ctl_u7"]
+        print(h, "покрытие u7: сигналов", round(c["coverage_signals"], 3), "единиц", round(c["coverage_units"], 3),
+              "— ПОМЕТКА < 95%" if c["coverage_flag"] else "")
     print(fn)
     return res
 
