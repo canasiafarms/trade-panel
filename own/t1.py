@@ -238,7 +238,7 @@ def portfolio(TR, C, risk=PORT_RISK, max_side=PORT_MAX_SIDE):
                 px = r.exit
             if np.isnan(px):
                 continue
-            M[a, pos[dday]] += w * (px / prev - 1)
+            M[a, pos[dday]] += w * (px - prev) / r.entry      # аудит F3: фиксированное количество, не номинал
             prev = px
         # funding: fund_R = -(сумма ставок × dir) / stop  ->  ставки без знака = -fund_R*stop*dir
         fund_raw = -r.fund_R * r.stop_pct * r.dir     # сумма ставок за удержание (лонг платит её)
@@ -263,8 +263,9 @@ def held_by_day(T, C):
 def check_selection(T, C, INU):
     """H-T1-1a: в дни, когда T1 в рынке, доход удерживаемых монет минус доход остальных монет вселенной в ту же
     сторону (равные веса); ряд по дням, t_main (лаг 10); дни, где с любой стороны < 3 монет, пропускаются."""
-    ret = C.pct_change().shift(-1)                    # доход следующего дня для позиции на закрытии дня
-    H = held_by_day(T, C)
+    ret = C.pct_change()                              # аудит F5: доход дня d = close d / close d−1 (open d ≈ close d−1)
+    H = held_by_day(T, C)                             # дни e..x−1: вход open e, выход open x
+    INU = INU.shift(1, fill_value=False)              # вселенная известна на d−1
     out = {}
     for side, sg in (("long", 1), ("short", -1)):
         held = H == sg
@@ -285,8 +286,8 @@ def check_selection(T, C, INU):
 def check_timing(T, C, INU, n_min=60, seed=3):
     """H-T1-1b: ряд чистой позиции T1 по дням × доход корзины (равные веса вселенной); нуль — круговой сдвиг ряда
     позиций на 60…N−60 дней. p ориентировочное (независимых сдвигов ~N/60)."""
-    ret = C.pct_change().shift(-1)
-    basket = ret.where(INU).mean(1).fillna(0).to_numpy()
+    ret = C.pct_change()                              # аудит F5
+    basket = ret.where(INU.shift(1, fill_value=False)).mean(1).fillna(0).to_numpy()
     H = held_by_day(T, C)
     pos = (H.sum(1) / INU.sum(1).clip(lower=1)).to_numpy()
     out = {}
@@ -301,23 +302,28 @@ def check_timing(T, C, INU, n_min=60, seed=3):
     return out
 
 
-def check_random_geometry(T, C, TS, INU, ATR, P, n=1000, seed=11):
+def check_random_geometry(T, C, TS, INU, ATR, P, n=1000, seed=11, weak5=None):
     """H-T1-1c: те же дни и сторона, случайная монета вселенной, те же правила стопа и выхода; средний R сделок
     T1 против 1 000 розыгрышей (95-й процентиль) в P1 и P2. Исходы случайных монет считаются один раз на пару
     (день, монета, сторона), розыгрыши — выбором из них."""
     rng = np.random.default_rng(seed)
-    pool = {}
+    pool, pool_nt = {}, {}                 # аудит F4: второй пул без монет, которые сами проходят правило T1, и без монет T1
     for (sd, d), g in T.groupby(["sig_date", "dir"]):
         i = C.index.get_loc(sd)
-        cands = [s for s in C.columns[INU.loc[sd].to_numpy()] if s != "BTCUSDT" or True]
-        res_ = []
+        cands = list(C.columns[INU.loc[sd].to_numpy()])
+        own_syms = set(g.sym)
+        res_, trend_ = [], []
         for sym in cands:
             if not os.path.exists(f"{K15}/k15/{sym}.pkl") or np.isnan(TS.at[sd, sym]):
                 continue
             tr = _trade_from(sym, i, d, C, TS, ATR, P)
             if tr and not tr.get("skipped") and not tr.get("open_end"):
+                ts_v = TS.at[sd, sym]
+                is_trend = (ts_v >= 0.5) if d == 1 else (ts_v <= -0.5 and (weak5 is None or bool(weak5.at[sd, sym])))
                 res_.append(tr["R"])
+                trend_.append(bool(is_trend) or sym in own_syms)
         pool[(sd, d)] = np.array(res_)
+        pool_nt[(sd, d)] = np.array(res_)[~np.array(trend_, bool)] if res_ else np.array([])
     out = {}
     T = T.copy()
     T["per"] = K.period_of(pd.to_datetime(T.sig_date))
@@ -330,6 +336,13 @@ def check_random_geometry(T, C, TS, INU, ATR, P, n=1000, seed=11):
         real = float(g.R.mean())
         out[per] = dict(mean_R=real, rand_p95=float(np.percentile(draws, 95)), rand_median=float(np.median(draws)),
                         pass_=bool(real > np.percentile(draws, 95)), n_trades=int(len(keys)))
+        keys2 = [(r.sig_date, r.dir) for r in g.itertuples() if len(pool_nt.get((r.sig_date, r.dir), [])) > 0]
+        if keys2:
+            dr2 = np.array([np.mean([rng.choice(pool_nt[k]) for k in keys2]) for _ in range(n)])
+            real2 = float(g[[ (r.sig_date, r.dir) in set(keys2) for r in g.itertuples()]].R.mean())
+            out[per].update(nontrend_mean_R=real2, nontrend_rand_p95=float(np.percentile(dr2, 95)),
+                            nontrend_rand_median=float(np.median(dr2)), nontrend_pass=bool(real2 > np.percentile(dr2, 95)),
+                            nontrend_n=int(len(keys2)))
     return out
 
 
@@ -338,7 +351,10 @@ def _port_block(TR, C, risk, max_side):
     idx = C.index
     s20 = pd.Series(real, index=idx)
     vol = s20.std() * np.sqrt(365)
-    scaled = s20 * (0.20 / vol) if vol > 0 else s20
+    # аудит F9: плечо к 20% годовых по прошлой волатильности (90 дней, со сдвигом), не по всей выборке
+    tv = (s20.rolling(90, min_periods=30).std() * np.sqrt(365)).shift(1)
+    lev = (0.20 / tv).replace([np.inf, -np.inf], np.nan).clip(upper=10).fillna(0)
+    scaled = s20 * lev
     out = {}
     for nm, ser in (("limit_1p5", s20), ("vol20", scaled)):
         o = {}
@@ -393,7 +409,7 @@ def run():
                 if leg != "all":
                     r[f"H1a_selection_{leg}"] = check_selection(Tp, C, INU)[("long" if leg == "long" else "short")]
                     r[f"H1b_timing_{leg}"] = check_timing(Tp, C, INU)
-                    r[f"H1c_random_geometry_{leg}"] = check_random_geometry(TT[TT.dir.isin(legs)], C, TS, INU, ATR, P)
+                    r[f"H1c_random_geometry_{leg}"] = check_random_geometry(TT[TT.dir.isin(legs)], C, TS, INU, ATR, P, weak5=weak5)
                 if leg == "all":
                     ser.to_csv(os.path.join(OUT, "t1_portfolio_daily.csv"))
                     K.monthly(ser).to_csv(os.path.join(OUT, "t1_monthly_limit1p5.csv"), index=False)
