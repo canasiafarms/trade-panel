@@ -37,10 +37,10 @@ def _cut_parq(src, dst, T, syms):
 
 def _build(parq, panel, syms):
     res = B.pass1(syms, 2, parq, panel)
-    B.pass2(panel)
+    B.pass2(panel, 2)
     frames = [pd.read_parquet(os.path.join(panel, "sym", f"{s}.parquet")) for s, n, st in res if st == "ok"]
     df = pd.concat(frames, ignore_index=True)
-    xs = pd.read_parquet(os.path.join(panel, "xs.parquet"))
+    xs = B.load_xs(panel)
     return df.merge(xs, on=["sym", "ts"], how="left")
 
 

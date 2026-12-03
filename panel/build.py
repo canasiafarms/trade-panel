@@ -53,90 +53,119 @@ def pass1(symbols, workers, parq=C.PARQ, panel=C.PANEL):
     return res
 
 
-XS_COLS = ["sym", "ts", "close", "f_ret_1h", "f_ret_4h", "f_ret_24h", "f_ret_168h", "f_ret_720h", "f_univ",
-           "f_tradable", "f_age_d", "f_ema50D_dist", "f_fund_last", "f_struct_4h", "f_struct_D", "f_bos_4h",
-           "f_bos_D", "f_atr4h_pct"]
+BMAP = {"f_btc_ret_1h": "f_ret_1h", "f_btc_ret_4h": "f_ret_4h", "f_btc_ret_24h": "f_ret_24h",
+        "f_btc_ret_168h": "f_ret_168h", "f_btc_ret_720h": "f_ret_720h", "f_btc_struct_4h": "f_struct_4h",
+        "f_btc_struct_D": "f_struct_D", "f_btc_bos_4h": "f_bos_4h", "f_btc_bos_D": "f_bos_D",
+        "f_btc_atr4h_pct": "f_atr4h_pct"}
+_BTC = None
 
 
-def pass2(panel=C.PANEL):
+def _btc(panel):
+    global _BTC
+    if _BTC is None:
+        b = pd.read_parquet(os.path.join(panel, "sym", "BTCUSDT.parquet"),
+                            columns=["ts", "close"] + list(BMAP.values())).set_index("ts")
+        B = pd.DataFrame({k: b[v] for k, v in BMAP.items()})
+        sd, s4 = B["f_btc_struct_D"], B["f_btc_struct_4h"]
+        B["f_btc_regime"] = np.where(sd.isna() | s4.isna(), np.nan, np.where(sd == s4, sd, 0))
+        B["_btc_close"] = b["close"]
+        _BTC = B
+    return _BTC
+
+
+def pass2_one(args):
+    sym, panel = args
+    B = _btc(panel)
+    g = pd.read_parquet(os.path.join(panel, "sym", f"{sym}.parquet"),
+                        columns=["ts", "close", "f_ret_1h", "f_ret_168h", "f_ret_720h"]).set_index("ts")
+    g = g.join(B, how="left")
+    lc = np.log(g["close"].ffill().to_numpy())
+    bl = np.log(g["_btc_close"].ffill().to_numpy())
+    x = pd.DataFrame({"sym": sym, "ts": g.index.to_numpy()})
+    for k in list(BMAP) + ["f_btc_regime"]:
+        x[k] = g[k].to_numpy()
+    x["f_rs_btc_168h"] = (g["f_ret_168h"] - g["f_btc_ret_168h"]).to_numpy()
+    r336, b336 = lc - np.roll(lc, 336), bl - np.roll(bl, 336)
+    r336[:336] = np.nan
+    x["f_rs_btc_336h"] = r336 - b336
+    x["f_rs_btc_720h"] = (g["f_ret_720h"] - g["f_btc_ret_720h"]).to_numpy()
+    rc, rb = g["f_ret_1h"].astype(float), g["f_btc_ret_1h"].astype(float)
+    beta = (rc.rolling(720, min_periods=500).cov(rb) / rb.rolling(720, min_periods=500).var()).to_numpy()
+    x["f_beta_btc_720h"] = beta
+    x["f_resid_168h"] = (g["f_ret_168h"] - beta * g["f_btc_ret_168h"]).to_numpy()
+    for c in x.columns[2:]:
+        x[c] = x[c].astype(np.float32)
+    os.makedirs(os.path.join(panel, "xs_sym"), exist_ok=True)
+    x.to_parquet(os.path.join(panel, "xs_sym", f"{sym}.parquet"), index=False, compression="zstd")
+    return sym
+
+
+def pass2(panel=C.PANEL, workers=4):
+    """Рынок. По монете (BTC, сила против BTC, бета, остаток) — в пуле; ширина и ранги по часу — в duckdb
+    (вне памяти). Ранги = cume_dist() среди торгуемых монет старше 30 дней в этот час."""
+    global _BTC
+    _BTC = None
     t0 = time.time()
     files = sorted(glob.glob(os.path.join(panel, "sym", "*.parquet")))
+    syms = [os.path.basename(f)[:-8] for f in files]
+    with ProcessPoolExecutor(workers) as ex:
+        list(ex.map(pass2_one, [(s, panel) for s in syms], chunksize=8))
+    xfiles = sorted(glob.glob(os.path.join(panel, "xs_sym", "*.parquet")))
+    tmp = os.path.join(panel, "_duck_tmp")
     con = duckdb.connect()
-    cols = ", ".join(XS_COLS)
-    df = con.execute(f"SELECT {cols} FROM read_parquet({files!r})").df()
-    btc = df[df.sym == "BTCUSDT"].set_index("ts")
-    if not len(btc):
-        raise SystemExit("нет BTCUSDT в панели")
-    bmap = {"f_btc_ret_1h": "f_ret_1h", "f_btc_ret_4h": "f_ret_4h", "f_btc_ret_24h": "f_ret_24h",
-            "f_btc_ret_168h": "f_ret_168h", "f_btc_ret_720h": "f_ret_720h", "f_btc_struct_4h": "f_struct_4h",
-            "f_btc_struct_D": "f_struct_D", "f_btc_bos_4h": "f_bos_4h", "f_btc_bos_D": "f_bos_D",
-            "f_btc_atr4h_pct": "f_atr4h_pct"}
-    B = pd.DataFrame({k: btc[v] for k, v in bmap.items()})
-    sd, s4 = B["f_btc_struct_D"], B["f_btc_struct_4h"]
-    B["f_btc_regime"] = np.where(sd.isna() | s4.isna(), np.nan, np.where(sd == s4, sd, 0)).astype(np.float32)
-    df = df.join(B, on="ts")
-    out = []
-    for sym, g in df.groupby("sym", sort=False):
-        g = g.sort_values("ts")
-        lc = np.log(g["close"].ffill().to_numpy())
-        r336 = lc - np.roll(lc, 336)
-        r336[:336] = np.nan
-        bl = np.log(btc["close"].reindex(g["ts"]).ffill().to_numpy())
-        b336 = bl - np.roll(bl, 336)
-        b336[:336] = np.nan
-        x = pd.DataFrame({"sym": sym, "ts": g["ts"].to_numpy()})
-        x["f_rs_btc_168h"] = (g["f_ret_168h"] - g["f_btc_ret_168h"]).to_numpy()
-        x["f_rs_btc_336h"] = r336 - b336
-        x["f_rs_btc_720h"] = (g["f_ret_720h"] - g["f_btc_ret_720h"]).to_numpy()
-        rc, rb = g["f_ret_1h"].astype(float), g["f_btc_ret_1h"].astype(float)
-        cov = rc.rolling(720, min_periods=500).cov(rb)
-        var = rb.rolling(720, min_periods=500).var()
-        beta = (cov / var).to_numpy()
-        x["f_beta_btc_720h"] = beta
-        x["f_resid_168h"] = (g["f_ret_168h"] - beta * g["f_btc_ret_168h"]).to_numpy()
-        out.append(x)
-    X = pd.concat(out, ignore_index=True)
-    df = df.merge(X, on=["sym", "ts"], how="left")
-    # ширина рынка по монетам фильтра (если их < 10 — по всем торгуемым старше 30 дней)
-    act = ((df.f_tradable == 1) & (df.f_age_d >= 30)).to_numpy()
-    uni = (df.f_univ == 1).to_numpy()
-    up = (df.f_ret_24h > 0).astype(float).where(df.f_ret_24h.notna())
-    ab = (df.f_ema50D_dist > 0).astype(float).where(df.f_ema50D_dist.notna())
-    tmp = pd.DataFrame({"ts": df.ts, "up": up, "ab": ab})
-    gu, ga = tmp[uni].groupby("ts"), tmp[act].groupby("ts")
-    br = pd.DataFrame({"up_a": ga["up"].mean(), "ema_a": ga["ab"].mean(), "na": ga.size()})
-    br = br.join(pd.DataFrame({"up_u": gu["up"].mean(), "ema_u": gu["ab"].mean(), "nu": gu.size()}), how="left")
-    use_u = br["nu"].fillna(0) >= 10
-    br["f_br_up24"] = np.where(use_u, br["up_u"], br["up_a"])
-    br["f_br_ema50D"] = np.where(use_u, br["ema_u"], br["ema_a"])
-    br["f_br_n"] = np.where(use_u, br["nu"], br["na"])
-    br["f_br_base_univ"] = use_u.astype(np.int8)
-    df = df.join(br[["f_br_up24", "f_br_ema50D", "f_br_n", "f_br_base_univ"]], on="ts")
-    df.loc[act, "f_xs_rank_ret168"] = df[act].groupby("ts")["f_ret_168h"].rank(pct=True)
-    df.loc[act, "f_xs_rank_fund"] = df[act].groupby("ts")["f_fund_last"].rank(pct=True)
-    df.loc[act, "f_xs_rank_rs336"] = df[act].groupby("ts")["f_rs_btc_336h"].rank(pct=True)
-    keep = ["sym", "ts"] + list(bmap) + ["f_btc_regime", "f_rs_btc_168h", "f_rs_btc_336h", "f_rs_btc_720h",
-                                         "f_beta_btc_720h", "f_resid_168h", "f_br_up24", "f_br_ema50D", "f_br_n",
-                                         "f_br_base_univ", "f_xs_rank_ret168", "f_xs_rank_fund", "f_xs_rank_rs336"]
-    xs = df[keep].copy()
-    for c in xs.columns[2:]:
-        xs[c] = xs[c].astype(np.float32)
-    xs.to_parquet(os.path.join(panel, "xs.parquet"), index=False, compression="zstd")
-    print(f"проход 2: строк {len(xs):,}, {time.time()-t0:.0f} c", flush=True)
+    con.execute(f"SET memory_limit='8GB'; SET threads=4; SET temp_directory='{tmp}'; SET preserve_insertion_order=false")
+    con.execute(f"""CREATE VIEW s AS SELECT a.sym, a.ts, a.f_ret_24h, a.f_ema50D_dist, a.f_fund_last, a.f_univ,
+                    a.f_tradable, a.f_age_d, a.f_ret_168h, x.f_rs_btc_336h
+                    FROM read_parquet({files!r}, union_by_name=true) a
+                    JOIN read_parquet({xfiles!r}) x USING (sym, ts)""")
+    con.execute(f"""COPY (
+        WITH b AS (SELECT ts,
+              avg(CASE WHEN f_univ = 1 THEN (f_ret_24h > 0)::DOUBLE END) AS up_u,
+              avg(CASE WHEN f_univ = 1 THEN (f_ema50D_dist > 0)::DOUBLE END) AS ema_u,
+              count(CASE WHEN f_univ = 1 THEN 1 END) AS nu,
+              avg(CASE WHEN f_tradable = 1 AND f_age_d >= 30 THEN (f_ret_24h > 0)::DOUBLE END) AS up_a,
+              avg(CASE WHEN f_tradable = 1 AND f_age_d >= 30 THEN (f_ema50D_dist > 0)::DOUBLE END) AS ema_a,
+              count(CASE WHEN f_tradable = 1 AND f_age_d >= 30 THEN 1 END) AS na
+            FROM s GROUP BY ts)
+        SELECT ts,
+          CAST(CASE WHEN nu >= 10 THEN up_u ELSE up_a END AS FLOAT) AS f_br_up24,
+          CAST(CASE WHEN nu >= 10 THEN ema_u ELSE ema_a END AS FLOAT) AS f_br_ema50D,
+          CAST(CASE WHEN nu >= 10 THEN nu ELSE na END AS FLOAT) AS f_br_n,
+          CAST(nu >= 10 AS TINYINT) AS f_br_base_univ
+        FROM b) TO '{os.path.join(panel, 'breadth.parquet')}' (FORMAT PARQUET)""")
+    con.execute(f"""COPY (SELECT sym, ts,
+          CAST(CASE WHEN f_ret_168h IS NOT NULL THEN cume_dist() OVER (PARTITION BY ts, f_ret_168h IS NULL ORDER BY f_ret_168h) END AS FLOAT) AS f_xs_rank_ret168,
+          CAST(CASE WHEN f_fund_last IS NOT NULL THEN cume_dist() OVER (PARTITION BY ts, f_fund_last IS NULL ORDER BY f_fund_last) END AS FLOAT) AS f_xs_rank_fund,
+          CAST(CASE WHEN f_rs_btc_336h IS NOT NULL THEN cume_dist() OVER (PARTITION BY ts, f_rs_btc_336h IS NULL ORDER BY f_rs_btc_336h) END AS FLOAT) AS f_xs_rank_rs336
+        FROM s WHERE f_tradable = 1 AND f_age_d >= 30) TO '{os.path.join(panel, 'ranks.parquet')}'
+        (FORMAT PARQUET, COMPRESSION ZSTD)""")
+    print(f"проход 2: монет {len(xfiles)}, {time.time()-t0:.0f} c", flush=True)
+
+
+def load_xs(panel):
+    """Рыночные колонки для тестов и малых наборов: xs_sym + ширина + ранги одной таблицей."""
+    x = pd.concat([pd.read_parquet(f) for f in glob.glob(os.path.join(panel, "xs_sym", "*.parquet"))])
+    x = x.merge(pd.read_parquet(os.path.join(panel, "breadth.parquet")), on="ts", how="left")
+    return x.merge(pd.read_parquet(os.path.join(panel, "ranks.parquet")), on=["sym", "ts"], how="left")
 
 
 def pass3(panel=C.PANEL):
     t0 = time.time()
     files = sorted(glob.glob(os.path.join(panel, "sym", "*.parquet")))
+    xfiles = sorted(glob.glob(os.path.join(panel, "xs_sym", "*.parquet")))
     con = duckdb.connect()
-    con.execute("SET memory_limit='9GB'; SET threads=4; SET preserve_insertion_order=false")
+    con.execute(f"SET memory_limit='8GB'; SET threads=4; SET temp_directory='{os.path.join(panel, '_duck_tmp')}'; "
+                "SET preserve_insertion_order=false")
     y0, y1 = int(C.START[:4]), int(C.CLOSED_FROM[:4])
     for y in range(y0, y1 + 1):
         a = int(pd.Timestamp(f"{y}-01-01", tz="UTC").value // 10**6)
         b = int(pd.Timestamp(f"{y + 1}-01-01", tz="UTC").value // 10**6)
         dst = os.path.join(panel, f"panel_{y}.parquet")
-        con.execute(f"""COPY (SELECT s.*, x.* EXCLUDE (sym, ts) FROM read_parquet({files!r}, union_by_name=true) s
-                       LEFT JOIN read_parquet('{os.path.join(panel, 'xs.parquet')}') x USING (sym, ts)
+        con.execute(f"""COPY (SELECT s.*, x.* EXCLUDE (sym, ts), br.* EXCLUDE (ts), rk.* EXCLUDE (sym, ts)
+                       FROM read_parquet({files!r}, union_by_name=true) s
+                       LEFT JOIN read_parquet({xfiles!r}) x USING (sym, ts)
+                       LEFT JOIN read_parquet('{os.path.join(panel, 'breadth.parquet')}') br USING (ts)
+                       LEFT JOIN read_parquet('{os.path.join(panel, 'ranks.parquet')}') rk USING (sym, ts)
                        WHERE s.ts >= {a} AND s.ts < {b} ORDER BY s.ts, s.sym)
                        TO '{dst}' (FORMAT PARQUET, COMPRESSION ZSTD, ROW_GROUP_SIZE 200000)""")
         n = con.execute(f"SELECT count(*) FROM '{dst}'").fetchone()[0]
@@ -160,5 +189,5 @@ if __name__ == "__main__":
         os.path.basename(p)[:-8] for p in glob.glob(os.path.join(a.parq, "klines", "*.parquet")))
     if not a.skip1:
         pass1(syms, a.workers, a.parq, a.panel)
-    pass2(a.panel)
+    pass2(a.panel, a.workers)
     pass3(a.panel)
