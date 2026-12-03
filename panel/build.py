@@ -102,7 +102,7 @@ def pass2_one(args):
 
 def pass2(panel=C.PANEL, workers=4):
     """Рынок. По монете (BTC, сила против BTC, бета, остаток) — в пуле; ширина и ранги по часу — в duckdb
-    (вне памяти). Ранги = cume_dist() среди торгуемых монет старше 30 дней в этот час."""
+    (вне памяти). Ранги = cume_dist() среди торгуемых крипто-монет (не TradFi) старше 30 дней в этот час."""
     global _BTC
     _BTC = None
     t0 = time.time()
@@ -115,7 +115,7 @@ def pass2(panel=C.PANEL, workers=4):
     con = duckdb.connect()
     con.execute(f"SET memory_limit='8GB'; SET threads=4; SET temp_directory='{tmp}'; SET preserve_insertion_order=false")
     con.execute(f"""CREATE VIEW s AS SELECT a.sym, a.ts, a.f_ret_24h, a.f_ema50D_dist, a.f_fund_last, a.f_univ,
-                    a.f_tradable, a.f_age_d, a.f_ret_168h, x.f_rs_btc_336h
+                    a.f_tradable, a.f_age_d, a.f_ret_168h, x.f_rs_btc_336h, a.f_tradfi
                     FROM read_parquet({files!r}, union_by_name=true) a
                     JOIN read_parquet({xfiles!r}) x USING (sym, ts)""")
     con.execute(f"""COPY (
@@ -123,9 +123,9 @@ def pass2(panel=C.PANEL, workers=4):
               avg(CASE WHEN f_univ = 1 THEN (f_ret_24h > 0)::DOUBLE END) AS up_u,
               avg(CASE WHEN f_univ = 1 THEN (f_ema50D_dist > 0)::DOUBLE END) AS ema_u,
               count(CASE WHEN f_univ = 1 THEN 1 END) AS nu,
-              avg(CASE WHEN f_tradable = 1 AND f_age_d >= 30 THEN (f_ret_24h > 0)::DOUBLE END) AS up_a,
-              avg(CASE WHEN f_tradable = 1 AND f_age_d >= 30 THEN (f_ema50D_dist > 0)::DOUBLE END) AS ema_a,
-              count(CASE WHEN f_tradable = 1 AND f_age_d >= 30 THEN 1 END) AS na
+              avg(CASE WHEN f_tradable = 1 AND f_age_d >= 30 AND f_tradfi = 0 THEN (f_ret_24h > 0)::DOUBLE END) AS up_a,
+              avg(CASE WHEN f_tradable = 1 AND f_age_d >= 30 AND f_tradfi = 0 THEN (f_ema50D_dist > 0)::DOUBLE END) AS ema_a,
+              count(CASE WHEN f_tradable = 1 AND f_age_d >= 30 AND f_tradfi = 0 THEN 1 END) AS na
             FROM s GROUP BY ts)
         SELECT ts,
           CAST(CASE WHEN nu >= 10 THEN up_u ELSE up_a END AS FLOAT) AS f_br_up24,
@@ -137,7 +137,7 @@ def pass2(panel=C.PANEL, workers=4):
           CAST(CASE WHEN f_ret_168h IS NOT NULL THEN cume_dist() OVER (PARTITION BY ts, f_ret_168h IS NULL ORDER BY f_ret_168h) END AS FLOAT) AS f_xs_rank_ret168,
           CAST(CASE WHEN f_fund_last IS NOT NULL THEN cume_dist() OVER (PARTITION BY ts, f_fund_last IS NULL ORDER BY f_fund_last) END AS FLOAT) AS f_xs_rank_fund,
           CAST(CASE WHEN f_rs_btc_336h IS NOT NULL THEN cume_dist() OVER (PARTITION BY ts, f_rs_btc_336h IS NULL ORDER BY f_rs_btc_336h) END AS FLOAT) AS f_xs_rank_rs336
-        FROM s WHERE f_tradable = 1 AND f_age_d >= 30) TO '{os.path.join(panel, 'ranks.parquet')}'
+        FROM s WHERE f_tradable = 1 AND f_age_d >= 30 AND f_tradfi = 0) TO '{os.path.join(panel, 'ranks.parquet')}'
         (FORMAT PARQUET, COMPRESSION ZSTD)""")
     print(f"проход 2: монет {len(xfiles)}, {time.time()-t0:.0f} c", flush=True)
 

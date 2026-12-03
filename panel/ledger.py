@@ -53,7 +53,7 @@ def log_trial(kind, spec, result, who="", hypothesis="", prereg_id="", note=""):
     rec = dict(id=rid, utc=now.isoformat(), kind=kind, who=who, hypothesis=hypothesis, prereg_id=prereg_id,
                spec=spec, spec_hash=spec_hash(spec), result=result, note=note, code=_git_sha(),
                panel=C.PANEL_VERSION)
-    _write("trials", rid, rec)
+    _write("trials" if kind in COUNTED_KINDS else "selftest", rid, rec)
     return rid
 
 

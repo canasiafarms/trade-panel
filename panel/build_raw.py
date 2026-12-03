@@ -1,8 +1,8 @@
 """zip из архива -> parquet по монетам. Открытый период: RAW -> PARQ; сейф: VAULT -> PARQ/_vault.
 
 Свечи: ts (мс, открытие часа), o h l c v qv n tbv tbq. Funding: ts (мс, момент расчёта), rate, interval_h.
-Премия: ts, prem (close премии за час). Метрики (5 мин) -> по часам: последнее значение внутри часа [ts, ts+1h),
-taker L/S — среднее по часу. Значение часа ts известно на его закрытии (ts + 1h).
+Премия: ts, prem (close премии за час). Метрики (5 мин) -> по часам: последнее значение, ИЗВЕСТНОЕ до ts + 1h
+(метка + 10 мин < ts + 1h), taker L/S — среднее этих снимков.
 Запуск: python -m panel.build_raw klines funding premium metrics [--vault]
 """
 import argparse, glob, io, os, sys, zipfile
@@ -11,6 +11,7 @@ import numpy as np, pandas as pd
 from . import config as C
 
 H = 3_600_000
+KNOWN_LAG_MS = 10 * 60_000
 KCOLS = ["ts", "o", "h", "l", "c", "v", "ct", "qv", "n", "tbv", "tbq", "ig"]
 
 
@@ -87,7 +88,10 @@ def metrics(files):
     d = pd.concat(parts, ignore_index=True)
     t = pd.to_datetime(d["create_time"], utc=True, errors="coerce")
     d = d.assign(t=t.astype("int64") // 10**6).dropna(subset=["t"]).sort_values("t").drop_duplicates("t", keep="last")
-    d["hour"] = d["t"] // H * H
+    # Метка времени в архиве метрик — момент снимка ИЛИ начало 5-мин окна (снимок на +5 мин); конвенция менялась
+    # (paper/data.py, проверено 24.11.2026). Плюс 5 мин на публикацию. Консервативно: значение известно через 10 мин
+    # после метки, и в час ts попадают только снимки, известные до ts + 1h.
+    d["hour"] = (d["t"] + KNOWN_LAG_MS) // H * H
     num = ["sum_open_interest", "sum_open_interest_value", "count_toptrader_long_short_ratio",
            "sum_toptrader_long_short_ratio", "count_long_short_ratio", "sum_taker_long_short_vol_ratio"]
     for c in num:
@@ -108,11 +112,12 @@ def metrics(files):
 
 def one(args):
     ds, sym, src, dst = args
-    sub = {"klines": "klines", "dklines": "dklines", "funding": "funding", "premium": "premium", "metrics": "metrics"}[ds]
+    sub = {"klines": "klines", "dklines": "dklines", "funding": "funding", "premium": "premium", "metrics": "metrics",
+           "klines15": "klines15"}[ds]
     files = sorted(glob.glob(os.path.join(src, sub, sym, "*.zip")))
     if ds == "klines" and src == C.VAULT:   # в сейфе дневные свечи текущего месяца + месячные
         files += sorted(glob.glob(os.path.join(src, "dklines", sym, "*.zip")))
-    f = {"klines": klines, "premium": lambda x: klines(x, prem=True), "funding": funding, "metrics": metrics}[ds]
+    f = {"klines": klines, "klines15": klines, "premium": lambda x: klines(x, prem=True), "funding": funding, "metrics": metrics}[ds]
     df = f(files)
     if df is None or not len(df):
         return sym, 0

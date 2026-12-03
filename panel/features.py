@@ -211,9 +211,12 @@ def symbol_panel(sym, parq=C.PARQ):
     F["f_poc168_dist"] = (cs - nb.poc(h, l, c, qv, 168, 48)) / a4abs
     doc("f_turnover_med30", "медиана дневного оборота за 30 закрытых дней, $")
     F["f_turnover_med30"] = map_closed(ts, D, iD, pd.Series(qd).rolling(30, min_periods=10).median().to_numpy())
-    doc("f_univ", "1 = монета в фильтре проекта по истории Binance: медиана оборота 30 дн. ≥ $300M и возраст ≥ 90 дн. "
-                  "(капитализацию ≥ $500M архив не даёт — не учтена)")
-    F["f_univ"] = ((F["f_turnover_med30"] >= C.UNIV_MIN_TURNOVER_MED30) & (F["f_age_d"] >= C.UNIV_MIN_AGE_D)).astype(np.int8)
+    doc("f_univ", "1 = монета в фильтре проекта по истории Binance: медиана оборота 30 дн. ≥ $300M, возраст ≥ 90 дн., "
+                  "не TradFi (капитализацию ≥ $500M архив не даёт — не учтена)")
+    doc("f_tradfi", "1 = TradFi-перп (акции, ETF, металлы, нефть, газ; список config.TRADFI) — не крипта")
+    F["f_tradfi"] = C.tradfi_mask(sym, ts)
+    F["f_univ"] = ((F["f_turnover_med30"] >= C.UNIV_MIN_TURNOVER_MED30) & (F["f_age_d"] >= C.UNIV_MIN_AGE_D)
+                   & (F["f_tradfi"] == 0)).astype(np.int8)
 
     # --- funding
     fu = _rd(os.path.join(parq, "funding", f"{sym}.parquet"))

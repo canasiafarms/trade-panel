@@ -133,10 +133,14 @@ def symbol_daily(sym, parq=C.PARQ, closed_ms=None):
     F["d_taker_buy_7d"] = pd.Series(tbq).rolling(7, min_periods=5).sum().to_numpy() / q.rolling(7, min_periods=5).sum().to_numpy()
     ddoc("d_turnover_med30", "медиана дневного оборота за 30 дней, $")
     F["d_turnover_med30"] = q.rolling(30, min_periods=10).median().to_numpy()
-    ddoc("d_univ", "1 = фильтр проекта по истории: медиана оборота 30 дн. ≥ $300M и возраст ≥ 90 дн. (без капы)")
-    F["d_univ"] = ((F["d_turnover_med30"] >= C.UNIV_MIN_TURNOVER_MED30) & (F["d_age_d"] >= C.UNIV_MIN_AGE_D)).astype(np.int8)
+    ddoc("d_univ", "1 = фильтр проекта по истории: медиана оборота 30 дн. ≥ $300M, возраст ≥ 90 дн., не TradFi (без капы)")
+    ddoc("d_tradfi", "1 = TradFi-перп (не крипта; список config.TRADFI)")
+    F["d_tradfi"] = C.tradfi_mask(sym, day)
+    F["d_univ"] = ((F["d_turnover_med30"] >= C.UNIV_MIN_TURNOVER_MED30) & (F["d_age_d"] >= C.UNIV_MIN_AGE_D)
+                   & (F["d_tradfi"] == 0)).astype(np.int8)
     ddoc("d_univ100", "то же с порогом оборота $100M (старый фильтр v2)")
-    F["d_univ100"] = ((F["d_turnover_med30"] >= 100e6) & (F["d_age_d"] >= C.UNIV_MIN_AGE_D)).astype(np.int8)
+    F["d_univ100"] = ((F["d_turnover_med30"] >= 100e6) & (F["d_age_d"] >= C.UNIV_MIN_AGE_D)
+                      & (F["d_tradfi"] == 0)).astype(np.int8)
     ddoc("d_tradable", "1 = в этот день был оборот")
     F["d_tradable"] = (np.nan_to_num(qv) > 0).astype(np.int8)
     # funding
@@ -269,7 +273,7 @@ def market(df):
         parts.append(pd.DataFrame({"sym": sym, "day": g["day"].to_numpy(), "d_beta_btc_90d": beta.to_numpy(),
                                    "d_resid_30d": (g["d_ret_30d"] - beta * g["d_btc_ret_30d"]).to_numpy()}))
     df = df.merge(pd.concat(parts), on=["sym", "day"], how="left")
-    act = (df.d_tradable == 1) & (df.d_age_d >= 30)
+    act = (df.d_tradable == 1) & (df.d_age_d >= 30) & (df.d_tradfi == 0)
     uni = df.d_univ == 1
     up = (df.d_ret_7d > 0).astype(float).where(df.d_ret_7d.notna())
     ab = (df.d_ema50_dist > 0).astype(float).where(df.d_ema50_dist.notna())
@@ -298,7 +302,7 @@ MKT_DOC = {
     "d_beta_btc_90d": "бета дневных доходностей к BTC за 90 дней",
     "d_resid_30d": "доходность за 30 дней минус бета × BTC",
     "d_br_up7 / d_br_ema50 / d_br_n": "ширина рынка: доля монет фильтра (если < 10 — всех торгуемых) с ростом за 7 дн. / выше EMA50; размер базы",
-    "d_xs_rank_*": "процентильный ранг монеты в этот день: доходность 30 дн., сила против BTC 30 дн., funding 7 дн., ATR, бета",
+    "d_xs_rank_*": "процентильный ранг крипто-монеты (без TradFi) в этот день: доходность 30 дн., сила против BTC 30 дн., funding 7 дн., ATR, бета",
     "d_in_prereg150": "1 = монета из списка 150 монет paper/prereg_syms.txt (на нём делались проверки O1)",
 }
 

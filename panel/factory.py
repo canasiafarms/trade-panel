@@ -83,22 +83,57 @@ def day_t(r, ts):
     return float(d.mean()), n, float(d.mean() / (d.std(ddof=1) / math.sqrt(n)))
 
 
+def nw_t(x, lag):
+    """t среднего ряда x с поправкой Ньюи–Уэста (лаги 1..lag, веса Бартлетта): дневные средние соседних дней
+    коррелированы, когда окна исходов (72 ч, 168 ч) перекрываются."""
+    x = np.asarray(x, float)
+    x = x[~np.isnan(x)]
+    n = len(x)
+    if n < 3:
+        return float("nan")
+    e = x - x.mean()
+    v = (e @ e) / n
+    for k in range(1, min(lag, n - 1) + 1):
+        v += 2 * (1 - k / (lag + 1)) * (e[k:] @ e[:-k]) / n
+    return float(x.mean() / math.sqrt(v / n)) if v > 0 else float("nan")
+
+
+def horizon_days(outcome):
+    """Срок исхода в днях по имени колонки (y_..._h72 -> 3, y_ret_24h -> 1, dy_..._h10d -> 10)."""
+    import re
+    m = re.search(r"_h(\d+)d$", outcome) or re.search(r"_(\d+)d$", outcome)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"_h?(\d+)h?$", outcome)
+    return max(1, math.ceil(int(m.group(1)) / 24)) if m else 1
+
+
+def day_series(r, ts):
+    d = pd.Series(np.asarray(r, float)).groupby(np.asarray(ts) // (24 * H)).mean()
+    full = d.reindex(np.arange(d.index.min(), d.index.max() + 1))   # дни без сигналов = пропуск (NaN)
+    return full
+
+
 def t_required(n_trials, alpha=0.05):
     """Порог |t| с поправкой Бонферрони на n_trials двусторонних проверок."""
     return float(stats.norm.ppf(1 - alpha / (2 * max(n_trials, 1))))
 
 
-def _stats(sig, ycol, base_mean):
+def _stats(sig, ycol, base_mean, lag=1):
     r = sig[ycol].to_numpy(float)
     ex = r - sig["regime"].map(base_mean).fillna(0).to_numpy(float)
     m_day, n_day, t_day = day_t(r, sig["ts"])
     mx, _, t_ex = day_t(ex, sig["ts"])
+    # Главная t: Ньюи–Уэст по ряду дневных средних с лагом (срок исхода + 5 дней). Плацебо «стойкого условия»
+    # (placebo_block, 03.12.2026): без поправки при сроке 7 дней |t| > 3 случайно в 7% случаев, с поправкой ≈ 0%.
+    ds = day_series(ex, sig["ts"].to_numpy()).dropna().to_numpy()
+    t_nw = nw_t(ds, lag + 5)
     by = sig.groupby("sym")[ycol].sum().sort_values(ascending=False)
     top3 = by.head(3).index.tolist()
     rest = sig[~sig.sym.isin(top3)][ycol]
     return dict(n=int(len(r)), n_days=int(n_day), n_syms=int(sig.sym.nunique()),
                 mean_R=float(np.mean(r)), median_R=float(np.median(r)), win=float(np.mean(r > 0)),
-                day_mean_R=m_day, t_day=t_day, excess_vs_base=float(np.mean(ex)), t_excess_day=t_ex,
+                day_mean_R=m_day, t_day=t_day, excess_vs_base=float(np.mean(ex)), t_excess_day=t_ex, t_main=t_nw, nw_lag=lag + 5,
                 top3_syms=top3, top3_share=float(by.head(3).sum() / by.abs().sum()) if by.abs().sum() else None,
                 mean_R_wo_top3=float(rest.mean()) if len(rest) else None)
 
@@ -124,10 +159,11 @@ def evaluate(name, where, side, outcome, who, hypothesis="", base_where=BASE_WHE
     if len(sig) < 10:
         res["all"] = dict(n=int(len(sig)))
     else:
-        res["all"] = _stats(sig, ycol, base_mean)
+        lag = horizon_days(outcome)
+        res["all"] = _stats(sig, ycol, base_mean, lag)
         cut = _ms(SPLIT)
         for nm, part in (("p1_2021_2023", sig[sig.ts < cut]), ("p2_2024_2026", sig[sig.ts >= cut])):
-            res[nm] = _stats(part, ycol, base_mean) if len(part) >= 10 else dict(n=int(len(part)))
+            res[nm] = _stats(part, ycol, base_mean, lag) if len(part) >= 10 else dict(n=int(len(part)))
         s1, s2 = res["p1_2021_2023"].get("mean_R"), res["p2_2024_2026"].get("mean_R")
         res["sign_same_both"] = bool(s1 is not None and s2 is not None and np.sign(s1) == np.sign(s2))
     N = L.n_trials() + (1 if log else 0)
@@ -164,3 +200,85 @@ def final_check(prereg_id, who):
                  kind="final", note=f"prereg {prereg_id}", P=P)
     r["prereg_id"] = prereg_id
     return r
+
+
+def placebo_fast(outcomes, n=2000, frac=0.003, seed=0, cooldown_h=24, base_where=BASE_WHERE, P=None):
+    """Самопроверка калибровки t на случайных подвыборках (в журнал не пишется: это не гипотезы).
+    Возвращает таблицу: исход, доля |t| > 2 и > 3 по дням (без поправки и с Ньюи–Уэстом)."""
+    P = P or panel()
+    rng = np.random.default_rng(seed)
+    rows = []
+    for oc in outcomes:
+        side = "S" if "_S_" in oc else "L"
+        sg = -1 if (side == "S" and oc.startswith("y_ret")) else 1
+        df = P.sql(f"SELECT sym, ts, coalesce(f_btc_regime, -9) AS regime, {sg} * {oc} AS y FROM p "
+                   f"WHERE ({base_where}) AND {oc} IS NOT NULL")
+        base = df.groupby("regime")["y"].mean()
+        ex_all = (df["y"] - df["regime"].map(base)).to_numpy()
+        ts_all, sym_all = df["ts"].to_numpy(), df["sym"].to_numpy()
+        lag = horizon_days(oc)
+        ts_, tn_ = [], []
+        for k in range(n):
+            m = rng.random(len(df)) < frac
+            sub = df[m]
+            if cooldown_h > 0:
+                sub = thin(sub, cooldown_h)
+            idx = sub.index.to_numpy()
+            _, _, t = day_t(ex_all[idx], ts_all[idx])
+            ds = day_series(ex_all[idx], ts_all[idx])
+            tn = nw_t(ds.fillna(0).to_numpy(), lag) if lag > 1 else t
+            ts_.append(t)
+            tn_.append(tn)
+        a, b = np.abs(np.array(ts_)), np.abs(np.array(tn_))
+        rows.append(dict(outcome=oc, n_placebo=n, nw_lag=lag, sd_t=float(np.nanstd(ts_)), sd_t_nw=float(np.nanstd(tn_)),
+                         fp_t2=float(np.mean(a > 2)), fp_t3=float(np.mean(a > 3)),
+                         fp_t2_nw=float(np.mean(b > 2)), fp_t3_nw=float(np.mean(b > 3))))
+    return pd.DataFrame(rows)
+
+
+def placebo_block(outcomes, n=500, on_share=0.08, mean_days=5, seed=0, cooldown_h=24, base_where=BASE_WHERE, P=None):
+    """Плацебо «стойкого условия»: у каждой монеты случайное состояние вкл/выкл по дням (марковская цепь,
+    средняя длина включения mean_days, доля включённых дней on_share). Так ведут себя реальные признаки
+    (тренд, режим, перекос толпы держатся днями), и t по дням у них раздувается сильнее, чем у разбросанных
+    случайных строк. Возвращает доли |t| > 2 и > 3."""
+    P = P or panel()
+    rng = np.random.default_rng(seed)
+    rows = []
+    p_off = 1.0 / mean_days                         # выход из «вкл»
+    p_on = p_off * on_share / (1 - on_share)        # вход во «вкл», чтобы доля вкл была on_share
+    for oc in outcomes:
+        side = "S" if "_S_" in oc else "L"
+        sg = -1 if (side == "S" and oc.startswith("y_ret")) else 1
+        df = P.sql(f"SELECT sym, ts, coalesce(f_btc_regime, -9) AS regime, {sg} * {oc} AS y FROM p "
+                   f"WHERE ({base_where}) AND {oc} IS NOT NULL ORDER BY sym, ts")
+        base = df.groupby("regime")["y"].mean()
+        ex = (df["y"] - df["regime"].map(base)).to_numpy()
+        day = (df["ts"].to_numpy() // (24 * H)).astype(np.int64)
+        codes, uniq = pd.factorize(df["sym"])
+        d0, d1 = day.min(), day.max()
+        nd = d1 - d0 + 1
+        lag = horizon_days(oc)
+        tt, tn = [], []
+        for k in range(n):
+            st = np.zeros((len(uniq), nd), bool)
+            u = rng.random((len(uniq), nd))
+            cur = rng.random(len(uniq)) < on_share
+            for j in range(nd):
+                cur = np.where(cur, u[:, j] > p_off, u[:, j] < p_on)
+                st[:, j] = cur
+            m = st[codes, day - d0]
+            sub = df[m]
+            if cooldown_h > 0:
+                sub = thin(sub, cooldown_h)
+            idx = sub.index.to_numpy()
+            if len(idx) < 30:
+                continue
+            _, _, t = day_t(ex[idx], df["ts"].to_numpy()[idx])
+            ds = day_series(ex[idx], df["ts"].to_numpy()[idx]).dropna().to_numpy()
+            tt.append(t)
+            tn.append(nw_t(ds, lag + 5))
+        a, b = np.abs(np.array(tt)), np.abs(np.array(tn))
+        rows.append(dict(outcome=oc, kind="block", n_placebo=len(tt), sd_t=float(np.nanstd(tt)),
+                         fp_t2=float(np.mean(a > 2)), fp_t3=float(np.mean(a > 3)),
+                         sd_t_nw=float(np.nanstd(tn)), fp_t2_nw=float(np.nanmean(b > 2)), fp_t3_nw=float(np.nanmean(b > 3))))
+    return pd.DataFrame(rows)
