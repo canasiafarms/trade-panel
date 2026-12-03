@@ -38,7 +38,7 @@ def dtb_names():
 
 
 def symbol_daily(sym, parq=C.PARQ, closed_ms=None):
-    k = FE._rd(os.path.join(parq, "klines", f"{sym}.parquet"))
+    k = FE.cut_frozen(FE._rd(os.path.join(parq, "klines", f"{sym}.parquet")))
     if k is None or len(k) < 24 * 30:
         return None
     k = k.sort_values("ts").drop_duplicates("ts")

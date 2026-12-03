@@ -65,8 +65,20 @@ def rolling_pctl(x, win, minp):
     return pd.Series(x).rolling(win, min_periods=minp).rank(pct=True).to_numpy()
 
 
+def cut_frozen(k):
+    """Архив Binance после делистинга продолжает «замороженные» свечи без оборота (у FTT — 4 года, у 165 монет).
+    Хвост после последнего часа с оборотом отрезается: монета считается снятой (delisted), если этот час раньше
+    закрытого периода − 48 ч; исходы сделок, переживших делистинг, выходят по последнему настоящему close."""
+    if k is None or not len(k) or "qv" not in k:
+        return k
+    q = pd.to_numeric(k["qv"], errors="coerce").fillna(0).to_numpy()
+    if not (q > 0).any():
+        return k.iloc[:0]
+    return k[k["ts"] <= k["ts"].to_numpy()[q > 0].max()]
+
+
 def symbol_panel(sym, parq=C.PARQ):
-    k = _rd(os.path.join(parq, "klines", f"{sym}.parquet"))
+    k = cut_frozen(_rd(os.path.join(parq, "klines", f"{sym}.parquet")))
     if k is None or len(k) < 24 * 30:
         return None
     k = k.sort_values("ts").drop_duplicates("ts")

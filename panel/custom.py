@@ -14,7 +14,8 @@ H = 3_600_000
 
 
 def hourly_path(sym, parq=C.PARQ):
-    k = pd.read_parquet(os.path.join(parq, "klines", f"{sym}.parquet"), columns=["ts", "o", "h", "l", "c"])
+    from .features import cut_frozen
+    k = cut_frozen(pd.read_parquet(os.path.join(parq, "klines", f"{sym}.parquet"), columns=["ts", "o", "h", "l", "c", "qv"]))
     k = k.sort_values("ts").drop_duplicates("ts")
     ts = np.arange(k.ts.iloc[0], k.ts.iloc[-1] + H, H, dtype=np.int64)
     g = k.set_index("ts").reindex(ts)
