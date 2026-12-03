@@ -76,7 +76,7 @@ def simulate(S, n=HOLD):
                 continue
             stops = {"S1": s0, "S2": e - d * 2 * dist, "S3": e - d * 3 * dist,
                      "S4": swing_beyond(Y, j0, d, s0, e), "S5": e * (1 - d * EM)}
-            base = dict(id=r.id, kind=r.kind, strategy=r.strategy, fam=r.fam, symbol=sym, d=d, t=int(r.t_ms),
+            base = dict(id=r.id, kind=r.kind, strategy=r.strategy, fam=r.fam, symbol=sym, d=d, t=int(r.t_ms), e_ms=int(r.e_ms),
                         stop_pct=dist / e)
             for v, st in stops.items():
                 x = one(Y, j0, d, e, st, tg, n)
@@ -145,12 +145,15 @@ def paired(T, P, entry_set, lag=12):
     return out, pv
 
 
-def portfolio(T, var, risk=0.005, max_side=3, limits=True):
+def portfolio(T, var, risk=0.005, max_side=3, limits=True, seed=1):
     """Портфель по правилам проекта. P&L сделки реализуется в момент её выхода; лимиты дня/недели/месяца и пауза
     после стопа видят только уже закрытые к моменту входа сделки (исправление 03.12: раньше P&L писался в счётчики
     в момент входа — подсмотр будущего)."""
     import heapq
-    X = T[(T["var"] == var)].sort_values("t")
+    X = T[(T["var"] == var)].copy()
+    if "e_ms" in X:                # слот занимается в момент исполнения заявки (исправление 03.12: неисполненные
+        X["t"] = X["e_ms"].astype("int64")   # заявки не должны «знать» заранее, что не исполнятся)
+    X = X.sample(frac=1, random_state=seed).sort_values("t", kind="stable")   # одновременные — в случайном порядке
     scale = risk / RISK
     open_ = {1: [], -1: []}
     day_loss_n, day_pnl, week_pnl, month_pnl = {}, {}, {}, {}
