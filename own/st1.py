@@ -254,6 +254,9 @@ def portfolio(T, var, risk=0.005, max_side=3, limits=True, seed=1):
     X = T[(T["var"] == var)].copy()
     if "e_ms" in X:                # слот занимается в момент исполнения заявки (исправление 03.12: неисполненные
         X["t"] = X["e_ms"].astype("int64")   # заявки не должны «знать» заранее, что не исполнятся)
+    # исправление 03.12 ~18:40 UTC: t_exit в сделках — ОТКРЫТИЕ бара выхода; выход известен только на его закрытии.
+    # Без сдвига стоп в баре исполнения «реализовывался» раньше исполнения других заявок того же бара (подсмотр 15 мин).
+    X["t_exit"] = X["t_exit"].astype("int64") + 900_000
     X = X.sample(frac=1, random_state=seed).sort_values("t", kind="stable")   # одновременные — в случайном порядке
     scale = risk / RISK
     open_ = {1: [], -1: []}
@@ -263,7 +266,7 @@ def portfolio(T, var, risk=0.005, max_side=3, limits=True, seed=1):
     taken = []
 
     def realize(upto):
-        while pend and pend[0][0] <= upto:
+        while pend and pend[0][0] < upto:          # строго раньше: выход и вход на одном закрытии бара одновременны
             tx, _, p, code = heapq.heappop(pend)
             xk = pd.Timestamp(tx, unit="ms")
             xd, xw, xm = xk.normalize(), (xk.isocalendar()[0], xk.isocalendar()[1]), (xk.year, xk.month)
