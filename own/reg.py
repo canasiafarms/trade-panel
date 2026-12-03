@@ -3,7 +3,7 @@
     python -m own.reg votes      # только признаки и голоса (без исходов) — можно до заморозки
     python -m own.reg run        # исходы и критерии — только после заморозки v1.0
 """
-import json, os, sys
+import json, math, os, sys
 import numpy as np, pandas as pd
 from . import common as K
 
@@ -109,6 +109,22 @@ def _base(V):
     return U, basket.reindex(V.index)
 
 
+LAG_MAIN = 5 + 5          # t_main (§0.5): Ньюи–Уэст по дневным средним, лаг = срок исхода 5 дн. + 5
+
+
+def day_tmain(x):
+    """Главная статистика записи для базы B: среднее по дням и t_main (NW, лаг 10). Недельная t — вторым рядом."""
+    x = pd.Series(x).dropna()
+    n = len(x)
+    return float(x.mean()) if n else float("nan"), n, (K.nw_t(x.to_numpy(), LAG_MAIN) if n > 2 else float("nan"))
+
+
+def nw_se(x):
+    x = pd.Series(x).dropna().to_numpy()
+    t = K.nw_t(x, LAG_MAIN)
+    return abs(x.mean() / t) if t and t == t and t != 0 else float("nan")
+
+
 def eval_all(V, U, basket, tag):
     res = {"tag": tag}
     pos = (V.side * V.budget).astype(float)
@@ -143,7 +159,9 @@ def eval_all(V, U, basket, tag):
     for nm in ("all", "P1", "P2"):
         g = dday if nm == "all" else dday[dday.per == nm]
         mean, n, sd, t = K.block_t(g["diff"], g["wk"], lag=2, conservative=True)
-        res[f"B_diff_{nm}"] = dict(diff_R=mean, n_weeks=n, t_week=t, mde_R=K.mde(sd, n) if n > 2 else None,
+        dm, dn, dt = day_tmain(g["diff"])
+        res[f"B_diff_{nm}"] = dict(diff_R_day=dm, n_days=dn, t_main=dt,
+                                   diff_R_week=mean, n_weeks=n, t_week=t, mde_R_week=K.mde(sd, n) if n > 2 else None,
                                    with_R=float(g.w.mean()), against_R=float(g.a.mean()))
     # без топ-3 монет по вкладу в «за»
     contrib = dirn.groupby("sym")["R_with"].sum().sort_values(ascending=False)
@@ -157,8 +175,13 @@ def eval_all(V, U, basket, tag):
     mo, no, so, _ = K.block_t(out_days, K.week_key(out_days.index))
     m1, n1, s1, _ = K.block_t(b1_days, K.week_key(b1_days.index))
     se = np.sqrt(so ** 2 / no + s1 ** 2 / n1) if no > 2 and n1 > 2 else np.nan
-    res["H3"] = dict(out_R=mo, budget1_R=m1, diff_R=m1 - mo, t=(m1 - mo) / se if se and se > 0 else None,
-                     n_weeks_out=no, n_weeks_b1=n1)
+    se_d = math.sqrt(nw_se(out_days) ** 2 + nw_se(b1_days) ** 2)
+    res["H3"] = dict(out_R_day=float(out_days.mean()), budget1_R_day=float(b1_days.mean()),
+                     diff_R_day=float(b1_days.mean() - out_days.mean()),
+                     t_main=float((b1_days.mean() - out_days.mean()) / se_d) if se_d > 0 else None,
+                     n_days_out=int(out_days.notna().sum()), n_days_b1=int(b1_days.notna().sum()),
+                     out_R_week=mo, budget1_R_week=m1, diff_R_week=m1 - mo,
+                     t_week=(m1 - mo) / se if se and se > 0 else None, n_weeks_out=no, n_weeks_b1=n1)
     b05 = U[(U.side != 0) & (U.budget == 0.5)].groupby("date")["R_with"].mean()
     b0 = U[(U.side != 0) & (U.budget == 0)].groupby("date")["R_with"].mean()
     res["buckets_R_with"] = {"1": float(b1_days.mean()), "0.5": float(b05.mean()) if len(b05) else None,
@@ -204,12 +227,37 @@ def run():
     for nm in ("all", "P1", "P2"):
         g = ds if nm == "all" else ds[ds.per == nm]
         mean, n, sd, t = K.block_t(g["diff"], g["wk"], lag=2, conservative=True)
-        res[f"simple_BTC_D4H_{nm}"] = dict(diff_R=mean, n_weeks=n, t_week=t, with_R=float(g.w.mean()),
-                                           against_R=float(g.a.mean()))
+        dm, dn, dt = day_tmain(g["diff"])
+        res[f"simple_BTC_D4H_{nm}"] = dict(diff_R_day=dm, n_days=dn, t_main=dt, diff_R_week=mean, n_weeks=n,
+                                           t_week=t, with_R=float(g.w.mean()), against_R=float(g.a.mean()))
     res["H4"] = boot_h4(dday, ds)
     Vs = votes(shift_days=90)
-    res_neg, _, _ = eval_all(Vs, U, basket, "neg_control_shift90")
-    res["neg_control"] = {k: res_neg[k] for k in ("A_all", "B_diff_all")}
+    res_neg, UUs, _ = eval_all(Vs, U, basket, "neg_control_shift90")
+    res["neg_control"] = {k: res_neg[k] for k in ("A_all", "B_diff_all", "B_diff_P1", "B_diff_P2")}
+    dss = simple_spread(UUs)
+    for nm in ("all", "P1", "P2"):
+        g = dss if nm == "all" else dss[dss.per == nm]
+        dm, dn, dt = day_tmain(g["diff"])
+        res["neg_control"][f"simple_BTC_D4H_{nm}"] = dict(diff_R_day=dm, n_days=dn, t_main=dt)
+    # база A: недельная СУММА дохода (дни вне рынка = 0) — прежняя «средняя дневных по неделе» вводила в заблуждение
+    pos = (V.side * V.budget).astype(float)
+    pnl = pos * basket.ret.fillna(0) - pos * basket.fund.fillna(0) - K.COST_SIDE * pos.diff().abs().fillna(pos.abs())
+    al = basket.ret.fillna(0) - basket.fund.fillna(0)
+    wkA, perA = K.week_key(V.index), K.period_of(V.index)
+    for nm in ("all", "P1", "P2"):
+        m = np.ones(len(V), bool) if nm == "all" else (perA == nm)
+        ws = pd.Series(pnl[m].to_numpy()).groupby(wkA[m]).sum()
+        res[f"A_{nm}"]["week_sum_pct"] = 100 * float(ws.mean())
+        res[f"A_{nm}"]["t_week_sum_nw2"] = K.nw_t(ws.to_numpy(), 2)
+    def cdd(r):
+        eq = np.cumprod(1 + np.asarray(r, float))
+        return float((eq / np.maximum.accumulate(eq) - 1).min())
+    res["A_compounded"] = dict(model_total_pct=100 * float(np.prod(1 + pnl) - 1), model_maxdd_pct=100 * cdd(pnl),
+                               always_long_total_pct=100 * float(np.prod(1 + al) - 1),
+                               always_long_maxdd_pct=100 * cdd(al))
+    res["A_always_long_monthly"] = K.monthly_summary(K.monthly(al))
+    res["A_not_worse_than_always_long"] = bool(res["A_compounded"]["model_maxdd_pct"] >= res["A_compounded"]["always_long_maxdd_pct"]
+                                               and res["A_monthly"]["worst_month_pct"] >= res["A_always_long_monthly"]["worst_month_pct"])
     V.to_csv(os.path.join(OUT, "reg_votes.csv"))
     with open(os.path.join(OUT, "reg_result.json"), "w") as f:
         json.dump(res, f, ensure_ascii=False, indent=1, default=float)
