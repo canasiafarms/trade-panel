@@ -167,8 +167,23 @@ def charts(E, n=5, seed=7):
     picks += [("K1_up", r) for _, r in k1.iloc[rng.choice(len(k1), n, replace=False)].iterrows()]
     out = []
     for j, (lab, r) in enumerate(picks):
-        df = pd.read_parquet(f"{FEAT}/{r.sym}.parquet", columns=["ts", "o", "h", "l", "close"])
+        df = pd.read_parquet(f"{FEAT}/{r.sym}.parquet", columns=["ts", "o", "h", "l", "close", "f_atr4h_pct",
+                                                                  "f_liq_dn_4h", "f_liq_dn_D", "f_liq_up_4h", "f_liq_up_D"])
         w = df[(df.ts <= r.ts) & (df.ts > r.ts - 48 * H)]          # только прошлое и бар события
+        # уровень зоны — на последнем из баров t−1…t−3, где условие зоны выполнялось (свип мог его уже снять)
+        lv = np.nan
+        for kk in (1, 2, 3):
+            b = df[df.ts == r.ts - kk * H]
+            if not len(b):
+                continue
+            b = b.iloc[0]
+            cand = [b[f"f_liq_{'dn' if r.side == 1 else 'up'}_{tf}"] for tf in ("4h", "D")]
+            cand = [x for x in cand if x == x and x <= 0.5]
+            if cand:
+                lv = b.close - r.side * min(cand) * b.f_atr4h_pct * b.close
+                break
+        r = r.copy()
+        r["zone_lvl"] = lv
         fig, ax = plt.subplots(figsize=(9, 4))
         for i, b in enumerate(w.itertuples()):
             col = "#2a9d8f" if b.close >= b.o else "#e76f51"
