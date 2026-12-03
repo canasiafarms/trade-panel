@@ -85,6 +85,7 @@ def build(con, now_ms=None, window_h=24):
             "version": C.LEAGUE_VERSION, "season_day": int(season_days) + 1 if len(slots) else 0,
             "runs": runs, "schools": schools, "code_today": code_today,
             "closed": closed_list, "nofill_or_void": nofill, "cumulative": cum,
+            "profiles": portfolios(con),
             "usage": {"calls": int(len(c)), "opus_eq_m": round(oe / 1e6, 2),
                       "week_pct": [round(oe / WEEK_PCT[1], 2), round(oe / WEEK_PCT[0], 2)]},
             "note": "Открытые прогнозы не показываются (SPEC). Накопленные цифры до 8 недель — шум, не вывод."}
@@ -126,6 +127,8 @@ def text(d):
     if cum:
         L.append("С начала сезона (закрыто, сумма R): " + ", ".join(
             f"{NAMES[x['owner']]} {x['closed']}/{x['sum_r']:+.1f}R" for x in cum))
+    if d.get("profiles"):
+        L.append(portfolios_line(d["profiles"]))
     u = d["usage"]
     L.append(f"Расход за сутки: {u['week_pct'][0]:.1f}–{u['week_pct'][1]:.1f}% недели ({u['calls']} вызовов)")
     L.append("До 8 недель цифры по школам — шум; открытые прогнозы не показываю.")
@@ -156,6 +159,7 @@ def evening(d):
         exs = [_short(x, 150) for x in t if x.startswith("• ")][:2]
         body = body[:2] + [summ] + exs + body[2:]
     body = [html.escape(x, quote=False) for x in body]          # тезисы агентов могут содержать < > &
+    body = [x for x in body if not x.startswith("Профили")] + [x for x in body if x.startswith("Профили")]
     lines = ([head] + body)[:7] + ["<i>до 8 недель цифры по школам — шум; открытые прогнозы скрыты</i>"]
     cum = {x["owner"]: x for x in d["cumulative"]}
     schools = [{"id": o, "name": NAMES[o], "style": STYLE[o], "done": int(cum[o].get("closed", 0)),
@@ -185,3 +189,45 @@ def write(db=C.DB, out_dir=None, now_ms=None, evening_file=True):
     if evening_file:
         _dump(evening(d), os.path.join(C.ROOT, "evening_summary.json"))   # читает paper/evening.py в 21:00 BKK
     return p
+
+
+# Профили риска (просьба Серёги 03.12): три счёта кодом поверх тех же сделок школ, токенов не тратят.
+# Правила записаны до того, как видны исходы сезона; главную метрику лиги не меняют (это иллюстрация).
+PROFILES = {
+    "safe":  {"name": "Сейф",  "risk": 0.005, "max_open": 3, "owners": C.SCHOOLS, "min_conv": 4, "min_pwin": 0.5},
+    "norm":  {"name": "Норма", "risk": 0.010, "max_open": 6, "owners": C.SCHOOLS, "min_conv": 1, "min_pwin": 0.0},
+    "risky": {"name": "Риск",  "risk": 0.020, "max_open": 99, "owners": tuple(C.SCHOOLS) + ("committee",),
+              "min_conv": 1, "min_pwin": 0.0},
+}
+
+
+def portfolios(con):
+    """Счёт без сложного процента: итог = Σ риск × R по закрытым; просадка от пика по моменту выхода.
+    Лимит одновременно открытых — по времени входа (лишние сделки профиль не берёт)."""
+    tr = pd.read_sql("SELECT owner, sym, side, status, entry_ms, exit_ms, r_net, conviction, p_win FROM trades "
+                     "WHERE status IN ('done','open') AND entry_ms IS NOT NULL", con)
+    out = {}
+    for k, p in PROFILES.items():
+        t = tr[tr.owner.isin(p["owners"])]
+        t = t[(t.owner == "committee") | ((t.conviction.fillna(0) >= p["min_conv"]) & (t.p_win.fillna(0) >= p["min_pwin"]))]
+        t = t.sort_values("entry_ms")
+        taken, live = [], []
+        for r in t.itertuples():
+            live = [x for x in live if x.status == "open" or x.exit_ms > r.entry_ms]
+            if len(live) >= p["max_open"] or any(x.sym == r.sym and x.side == r.side for x in live):
+                continue                      # одна позиция на монету и сторону
+            live.append(r)
+            taken.append(r)
+        d = pd.DataFrame([x._asdict() for x in taken]) if taken else pd.DataFrame(columns=t.columns)
+        dn = d[d.status == "done"].sort_values("exit_ms") if len(d) else d
+        eq = (dn.r_net * p["risk"] * 100).cumsum() if len(dn) else pd.Series(dtype=float)
+        dd = float((eq - np.maximum.accumulate(np.r_[0.0, eq.values])[1:]).min()) if len(eq) else 0.0
+        out[k] = {"name": p["name"], "risk_pct": p["risk"] * 100, "closed": int(len(dn)),
+                  "open": int((d.status == "open").sum()) if len(d) else 0,
+                  "pnl_pct": round(float(eq.iloc[-1]), 2) if len(eq) else 0.0, "max_dd_pct": round(min(dd, 0.0), 2)}
+    return out
+
+
+def portfolios_line(pf):
+    return "Профили (итог / просадка, % депо): " + ", ".join(
+        f"{v['name']} {v['risk_pct']:g}%: {v['pnl_pct']:+.1f} / {v['max_dd_pct']:.1f}" for v in pf.values())
