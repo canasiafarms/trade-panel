@@ -14,10 +14,17 @@ H = 3_600_000
 
 
 def hourly_path(sym, parq=C.PARQ):
+    return bar_path(sym, "1h", parq)
+
+
+def bar_path(sym, tf="1h", parq=C.PARQ):
+    """Путь цены монеты на сетке ТФ (1h: klines, 15m: klines15), без замороженного хвоста, с накопленным funding."""
     from .features import cut_frozen
-    k = cut_frozen(pd.read_parquet(os.path.join(parq, "klines", f"{sym}.parquet"), columns=["ts", "o", "h", "l", "c", "qv"]))
+    step = {"1h": H, "15m": H // 4}[tf]
+    folder = {"1h": "klines", "15m": "klines15"}[tf]
+    k = cut_frozen(pd.read_parquet(os.path.join(parq, folder, f"{sym}.parquet"), columns=["ts", "o", "h", "l", "c", "qv"]))
     k = k.sort_values("ts").drop_duplicates("ts")
-    ts = np.arange(k.ts.iloc[0], k.ts.iloc[-1] + H, H, dtype=np.int64)
+    ts = np.arange(k.ts.iloc[0], k.ts.iloc[-1] + step, step, dtype=np.int64)
     g = k.set_index("ts").reindex(ts)
     o, h, l, c = (g[x].to_numpy(float) for x in "ohlc")
     fp = os.path.join(parq, "funding", f"{sym}.parquet")
@@ -32,7 +39,8 @@ def hourly_path(sym, parq=C.PARQ):
         fb = 1
     closed = int(pd.Timestamp(C.CLOSED_FROM, tz="UTC").value // 10**6)
     delisted = bool(ts[-1] < closed - 48 * H)
-    return dict(ts=ts, o=o, h=h, l=l, c=c, fcum=fcum, n_valid=len(ts), delisted=delisted, fund_fallback=fb)
+    return dict(ts=ts, o=o, h=h, l=l, c=c, qv=g["qv"].to_numpy(float), fcum=fcum, n_valid=len(ts), delisted=delisted,
+                fund_fallback=fb, step=step)
 
 
 def outcomes(ev, fee_in=C.FEE_TAKER + C.SLIPPAGE, fee_stop=C.FEE_TAKER + C.SLIPPAGE, fee_tgt=C.FEE_MAKER,
