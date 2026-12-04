@@ -12,6 +12,8 @@ row = 'fill' (по букве записи PH1 §2): только engine_filled 
 15m-бара исполнения) по цене fill_px из fills_detail (у рыночных — close бара: fill_px движка включает
 проскальзывание 0.02%, которое уже есть в издержках u7) (ступень с наименьшим fill_t, при равенстве первая по записи); дальше
 как в 'dec': стоп stop_pct и цель tgt_R от этой цены, срок 7 дней, выходы со следующего бара; одна ступень, без добора.
+Лимитные 'fill' (правка 04.12 по просьбе ветки математики, до исходов): если бар исполнения дошёл до стопа (лонг low ≤ стоп,
+шорт high ≥ стоп) — стоп в этом же баре, exit_code −3, издержки стопа u7, funding 0; цель в баре исполнения не засчитывается.
 Нет свечи входа или свеча неторговая (нет OHLC / оборот 0 / после делистинга) -> exit_code −7, R пусто.
 """
 import sys
@@ -43,7 +45,7 @@ def first_fill(fd):
     return (best[0], best[1], n_same) if best else (-1, float("nan"), 0)
 
 
-def _eval(P, df, t_close, px_given):
+def _eval(P, df, t_close, px_given, same_bar_stop=None):
     """Вход в момент t_close (закрытие 15m-бара) по цене px_given (NaN -> close этого бара); выходы со следующего бара."""
     ts, o, h, l, c, q = P["ts"], P["o"], P["h"], P["l"], P["c"], P["qv"]
     n = len(ts)
@@ -83,6 +85,23 @@ def _eval(P, df, t_close, px_given):
         df.loc[idx, "stop_time"] = np.where(cbs, df.loc[idx, "t_exit"].to_numpy(), -1)
         df.loc[idx, "mfe_R"], df.loc[idx, "mae_R"] = mf, ma
         df.loc[idx, "entry_px"], df.loc[idx, "stop_px"], df.loc[idx, "tgt_px"] = en, stop, tgt
+        if same_bar_stop is not None:
+            # лимитный вход: если бар исполнения дошёл до стопа — стоп в этом же баре (код −3); цель в баре исполнения
+            # не засчитывается никогда (порядок внутри бара неизвестен). Издержки как у стопа u7; funding внутри бара 0.
+            sb = np.asarray(same_bar_stop, bool)[ok]
+            hit = sb & np.where(d == 1, l[jj] <= stop, h[jj] >= stop)
+            if hit.any():
+                k = idx[hit]
+                df.loc[k, "exit_code"] = -3
+                df.loc[k, "t_exit"] = close_t[jj[hit]]
+                df.loc[k, "R_gross"] = -1.0
+                df.loc[k, "R_net"] = -1.0 - 2 * FT / sp[hit]
+                df.loc[k, "R_net_tgt_taker"] = df.loc[k, "R_net"].to_numpy()
+                df.loc[k, "closed_by_stop"] = True
+                df.loc[k, "stop_time"] = close_t[jj[hit]]
+                dd = d[hit]; e_ = en[hit]
+                df.loc[k, "mfe_R"] = np.where(dd == 1, h[jj[hit]] / e_ - 1, 1 - l[jj[hit]] / e_) / sp[hit]
+                df.loc[k, "mae_R"] = np.where(dd == 1, l[jj[hit]] / e_ - 1, 1 - h[jj[hit]] / e_) / sp[hit]
     return df
 
 
@@ -94,7 +113,7 @@ def one(args):
     # у рыночных входов fill_px движка уже содержит проскальзывание 0.02%, а издержки u7 (FT) его тоже содержат:
     # чтобы не считать дважды, рыночный вход берём по close бара (как в 'dec'); лимитные — по fill_px
     px = np.where(f["entry_type"].to_numpy() == "market", np.nan, f["fill_px"].to_numpy(float))
-    b = _eval(P, f, f["fill_t"].to_numpy(np.int64), px).assign(row="fill")
+    b = _eval(P, f, f["fill_t"].to_numpy(np.int64), px, same_bar_stop=f["entry_type"].to_numpy() != "market").assign(row="fill")
     return pd.concat([a, b], ignore_index=True)
 
 
