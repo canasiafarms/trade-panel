@@ -44,27 +44,37 @@ def bar_path(sym, tf="1h", parq=C.PARQ):
 
 
 def outcomes(ev, fee_in=C.FEE_TAKER + C.SLIPPAGE, fee_stop=C.FEE_TAKER + C.SLIPPAGE, fee_tgt=C.FEE_MAKER,
-             fee_time=C.FEE_TAKER + C.SLIPPAGE, parq=C.PARQ):
+             fee_time=C.FEE_TAKER + C.SLIPPAGE, parq=C.PARQ, tf="1h"):
+    """tf: "1h" (klines) или "15m" (klines15). t_entry — открытие бара входа на сетке tf. Срок — horizon_h (часы).
+    Необязательная колонка entry_px_given: вход по этой цене (например close предыдущего бара = вход по рынку
+    на закрытии сигнального бара); иначе вход по open бара t_entry."""
     ev = ev.reset_index(drop=True)
     cols = ["R_net", "R_gross", "cost_R", "exit_code", "exit_ts", "mfe_R", "mae_R", "entry_px", "risk_pct", "tgt_px_used", "fund_fallback"]
     out = pd.DataFrame(np.nan, index=ev.index, columns=cols)
     for sym, g in ev.groupby("sym", sort=False):
-        P = hourly_path(sym, parq)
+        P = bar_path(sym, tf, parq)
         e = np.searchsorted(P["ts"], g["t_entry"].to_numpy(np.int64))
         ok = (e < len(P["ts"])) & (P["ts"][np.minimum(e, len(P["ts"]) - 1)] == g["t_entry"].to_numpy(np.int64))
         e = np.where(ok, e, -1)
         sd = g["side"].to_numpy(np.int64)
         sp = g["stop_px"].to_numpy(float)
+        given = g["entry_px_given"].to_numpy(float) if "entry_px_given" in g else None
         en = np.where(e >= 0, P["o"][np.maximum(e, 0)], np.nan)
+        if given is not None:
+            en = np.where(np.isfinite(given) & (e >= 0), given, en)
         if "tgt_px" in g:
             tp = g["tgt_px"].to_numpy(float)
         elif "tgt_R" in g:
             tp = en + sd * g["tgt_R"].to_numpy(float) * np.abs(en - sp)
         else:
             tp = np.full(len(g), np.nan)
-        hz = g["horizon_h"].to_numpy(np.int64)
-        R, G, CS, cd, tx, mf, ma = nb.tb_custom(P["o"], P["h"], P["l"], P["c"], P["fcum"], P["n_valid"], P["delisted"],
-                                               e.astype(np.int64), sd, sp, tp, hz, fee_in, fee_stop, fee_tgt, fee_time)
+        hz = (g["horizon_h"].to_numpy(float) * (H / P["step"])).round().astype(np.int64)
+        if given is not None:
+            R, G, CS, cd, tx, mf, ma = nb.tb_custom_px(P["o"], P["h"], P["l"], P["c"], P["fcum"], P["n_valid"], P["delisted"],
+                                                      e.astype(np.int64), en, sd, sp, tp, hz, fee_in, fee_stop, fee_tgt, fee_time)
+        else:
+            R, G, CS, cd, tx, mf, ma = nb.tb_custom(P["o"], P["h"], P["l"], P["c"], P["fcum"], P["n_valid"], P["delisted"],
+                                                   e.astype(np.int64), sd, sp, tp, hz, fee_in, fee_stop, fee_tgt, fee_time)
         idx = g.index
         out.loc[idx, "R_net"], out.loc[idx, "R_gross"], out.loc[idx, "cost_R"] = R, G, CS
         out.loc[idx, "exit_code"] = cd
