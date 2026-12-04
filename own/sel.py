@@ -32,6 +32,8 @@
 среднее 3 розыгрышей, затем по единице) — нужно > 0 у обоих. m7 — описательно. Покрытие u7 печатается (< 95% —
 пометка). Геометрия u7 другая (7 дней, исходный стоп, первая цель). SEL2: t по недельным суммам отклонений (как REG v1.1)
 — описательно; если зачётное t ≥ 3, а оно < 2 — пометка «неустойчиво к единице блока».
+Поправка до исходов 04.12 (журнал 07.12): описательная печать «сделка дня» (01-day-trade-print-spec-v1.0.md, own/day_trade.py)
+считается тем же прогоном после вердиктов, пишется в sel_day_trade.json; на вердикты не влияет.
 """
 import json, os, sys, datetime as dt
 import numpy as np, pandas as pd, pyarrow.parquet as pq
@@ -369,6 +371,14 @@ def run():
         print(h, "покрытие u7: сигналов", round(c["coverage_signals"], 3), "единиц", round(c["coverage_units"], 3),
               "— ПОМЕТКА < 95%" if c["coverage_flag"] else "")
     print(fn)
+    # поправка до исходов (журнал 07.12): описательная печать «сделка дня», 01-day-trade-print-spec-v1.0.md
+    from . import day_trade as DT
+    dtp = DT.run(sig, SET, PU7, synth, sel2_pass=res["verdict"]["H_SEL2_1"])
+    fn2 = f"{OUT}/sel/sel_day_trade{'_synth' + synth if synth is not None else ''}.json"
+    with open(fn2, "w") as f:
+        json.dump(dtp, f, ensure_ascii=False, indent=1, default=float)
+    res["day_trade_print"] = dtp
+    print(fn2)
     return res
 
 
