@@ -67,6 +67,11 @@ def branches(P, ev):
         R = np.where(hit, g_hit - c_hit, R); G = np.where(hit, g_hit, G); CST = np.where(hit, c_hit, CST)
         cd = np.where(hit, -3, cd)
         out.update({f"R_{b}": R, f"G_{b}": G, f"cost_{b}": CST, f"code_{b}": cd, f"rr_{b}": np.abs(tgt - en0) / np.abs(en0 - st)})
+    # --- вторичное: отскок на 1 ATR раньше провала на 1 ATR (от L, с бара Т2; провал в баре Т2 — провал; без издержек)
+    up1, dn1 = L + side * A, L - side * A
+    _, G1, _, c1 = _run(P, i2 + 1, L, side, dn1, up1, end, 0.0)
+    fail_t2 = np.where(side == 1, l[i2] <= dn1, h[i2] >= dn1)
+    out["bounce_first"] = np.where(fail_t2, 0, np.where(c1 == 1, 1, np.where(np.isin(c1, (-1, -2)), 0, -1)))   # −1 ни то ни другое за 72 ч
     # --- B2: по реакции (close бара Т3)
     t3 = ev["t3"].to_numpy(np.int64)
     has3 = t3 > 0
