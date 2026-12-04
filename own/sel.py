@@ -34,6 +34,9 @@
 — описательно; если зачётное t ≥ 3, а оно < 2 — пометка «неустойчиво к единице блока».
 Поправка до исходов 04.12 (журнал 07.12): описательная печать «сделка дня» (01-day-trade-print-spec-v1.0.md, own/day_trade.py)
 считается тем же прогоном после вердиктов, пишется в sel_day_trade.json; на вердикты не влияет.
+Штаб спринта 04.12 (до исходов): прогон досрочно с 05.12 12:00 BKK (PLAN.md Р2); U1 (PLAN.md §9) — рядом с ctl_u7
+печатается среднее всего класса; если знак среднего на real-подвыборке u7 другой — пометка «контроль u7 не
+представителен» и «прошло» не выносится (H-SEL-1 и H-SEL2-1).
 """
 import json, os, sys, datetime as dt
 import numpy as np, pandas as pd, pyarrow.parquet as pq
@@ -47,6 +50,8 @@ LAG = 8
 N_DRAW = int(os.environ.get("SEL_NDRAW", "1000"))
 P2_END = pd.Timestamp(K.P2[1])
 PU7 = os.environ.get("SEL_PU7", "/mnt/project-files/data/panel/setups/placebo_u7/placebo_u7.parquet")
+# Решение штаба спринта (PLAN.md Р2, 04.12): записи недели 50 прогоняются досрочно, с сб 05.12 12:00 BKK = 05:00 UTC.
+RUN_FROM = dt.datetime(2026, 12, 5, 5, 0, tzinfo=dt.timezone.utc)
 GEN = ["ash", "clarence", "ob_nf_vgt2", "ob_nf_vmax", "storyline_v2", "ict_fvg", "ict_ote", "pa_breakout", "range"]
 
 
@@ -245,6 +250,15 @@ def claim(g_cls, g_all, pla, rng, counted, gens_drop, g_all2=None, pu=None):
     r["ctl_placebo"] = ctl_placebo(g_cls, pla)
     if pu is not None:
         r["ctl_u7"] = ctl_pu(g_cls, pu, "u7")
+        # U1 (PLAN.md §9, Fable, до исходов): среднее класса на real-подвыборке u7 рядом со средним всего класса;
+        # знаки расходятся → «контроль u7 не представителен», «прошло» не выносится
+        ma = r["all"].get("mean_R", float("nan"))
+        mr = r["ctl_u7"]["cls_R"]
+        r["ctl_u7"]["class_mean_all"] = ma
+        r["ctl_u7"]["class_mean_real_sub"] = mr
+        r["ctl_u7"]["u7_representative"] = bool(ma == ma and mr == mr and np.sign(ma) == np.sign(mr))
+        if not r["ctl_u7"]["u7_representative"]:
+            r["ctl_u7"]["flag"] = "контроль u7 не представителен"
         r["ctl_m7_desc"] = ctl_pu(g_cls, pu, "m7")
     if g_all2 is not None:
         r["ctl_day_side_allpool"] = ctl_same_day_side(u, units(g_all2), rng)
@@ -280,8 +294,8 @@ def shifted(sig_all_raw, pla, sh):
 def run():
     synth = os.environ.get("SEL_SYNTH")
     if synth is None:
-        assert os.environ.get("SEL_RUN") == "journal", "исходы только после строки журнала 07.12: SEL_RUN=journal"
-        assert dt.date.today() >= dt.date(2026, 12, 7), "журнал 07.12 ещё не наступил"
+        assert os.environ.get("SEL_RUN") == "journal", "исходы только после строки журнала (недели 50): SEL_RUN=journal"
+        assert dt.datetime.now(dt.timezone.utc) >= RUN_FROM, "записи недели 50: прогон не раньше 05.12 12:00 BKK (PLAN.md Р2)"
     rng = np.random.default_rng(20261207)
     sig, pla, pu = load(synth)
     res = {"mode": "synthetic" if synth is not None else "real", "n_signals": int(len(sig)),
@@ -328,14 +342,16 @@ def run():
         ctl_day_side=h3["ctl_day_side"]["pass_"], ctl_gen_side_month=h3["ctl_gen_side_month"]["pass_"],
         ctl_day_side_allpool=h3["ctl_day_side_allpool"]["pass_"],
         ctl_gen_side_month_allpool=h3["ctl_gen_side_month_allpool"]["pass_"],
-        ctl_placebo=h3["ctl_placebo"]["pass_"], ctl_u7=h3["ctl_u7"]["pass_"])          # H4/H6: оба плацебо
+        ctl_placebo=h3["ctl_placebo"]["pass_"], ctl_u7=h3["ctl_u7"]["pass_"],          # H4/H6: оба плацебо
+        u7_representative=h3["ctl_u7"]["u7_representative"])                          # U1 (PLAN.md §9)
     res["H_SEL2_1"] = h3
     # Holm (SEL2 G2/G3: p по зачётному t; H-SEL-1 и H-SEL-2 на t_main)
     hol = K_holm({"H_SEL_1": h1["p"], "H_SEL_2": h2["p"], "H_SEL2_1": h3["p"]})
     res["holm"] = hol
     res["verdict"] = {
         "H_SEL_1": bool(h1["pass"] and h1["ctl_day_side"]["pass_"] and h1["ctl_gen_side_month"]["pass_"]
-                        and h1["ctl_placebo"]["pass_"] and h1["ctl_u7"]["pass_"] and hol["H_SEL_1"]["pass_holm"]),     # сдвиг режима — ниже (S1)
+                        and h1["ctl_placebo"]["pass_"] and h1["ctl_u7"]["pass_"] and h1["ctl_u7"]["u7_representative"]
+                        and hol["H_SEL_1"]["pass_holm"]),     # сдвиг режима — ниже (S1)
         "H_SEL_2": bool(h2["pass_"] and hol["H_SEL_2"]["pass_holm"]),
         "H_SEL2_1": bool(all(h3["pass_conditions"].values()) and hol["H_SEL2_1"]["pass_holm"]),
     }
@@ -369,7 +385,7 @@ def run():
     for h in ("H_SEL_1", "H_SEL2_1"):
         c = res[h]["ctl_u7"]
         print(h, "покрытие u7: сигналов", round(c["coverage_signals"], 3), "единиц", round(c["coverage_units"], 3),
-              "— ПОМЕТКА < 95%" if c["coverage_flag"] else "")
+              "— ПОМЕТКА < 95%" if c["coverage_flag"] else "", "|", c.get("flag", "u7 представителен по знаку"))
     print(fn)
     # поправка до исходов (журнал 07.12): описательная печать «сделка дня», 01-day-trade-print-spec-v1.0.md
     from . import day_trade as DT

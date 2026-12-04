@@ -349,7 +349,8 @@ def goal_table(sig, set_path, qv, synth):
 def run(sig, set_path, pu7_path, synth=None, sel2_pass=None):
     if synth is None:
         import os, datetime as dt
-        assert os.environ.get("SEL_RUN") == "journal" and dt.date.today() >= dt.date(2026, 12, 7), "исходы только после журнала 07.12"
+        assert os.environ.get("SEL_RUN") == "journal" and dt.datetime.now(dt.timezone.utc) >= dt.datetime(2026, 12, 5, 5, 0, tzinfo=dt.timezone.utc), \
+            "исходы только после строки журнала: прогон недели 50 с 05.12 12:00 BKK (PLAN.md Р2)"
     A2 = sig[sig.A2].copy()
     tm = load_times(A2.uid, set_path, synth)
     A2 = A2.merge(tm, on="uid", how="left")
