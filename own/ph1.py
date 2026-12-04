@@ -3,8 +3,11 @@
     PH1_SYNTH=<seed> python3 -m own.ph1 run     # проверка кода: R_net НЕ читается, вместо него синтетика
     PH1_RUN=journal  python3 -m own.ph1 run     # реальные исходы: после строки trials_ledger и не раньше 05.12 12:00 BKK
 
-Прочтения исполнителя (exec/30-executor-questions-PH1-HOLD1.md, П1–П7) и ответы автора
-(exec/31-author-answers-PH1-HOLD1.md, sha256 c6e55032…), до исходов.
+Прочтения исполнителя (exec/30-executor-questions-PH1-HOLD1.md, П1–П7) и ответы автора v2
+(exec/33-author-answers-v2.md, sha256 6faac528…; заменяет exec/31), до исходов.
+- П7 (v2): ряд «подобное с подобным» real_u7.parquet (sha256 1f545bf3…), row = 'fill', hz_fits = 1, по uid тех же
+  сигналов (real и rejected с непустым R_net), дата и режим — сигнала. Δ′_b = (среднее 'fill' в своём режиме) −
+  (среднее u7 там же); H3 range засчитывается, только если Δ′_b > 0 и §4 с обоими плацебо; 'dec' — печать.
 - Данные: kind real и rejected, author_mode 0, R_net не пуст; дни 01.02.2021…30.11.2026 (t_decision < 01.12.2026).
   Плацебо движка — kind placebo той же стратегии и стороны, по своему t_decision; u7 — row u7, все 3 розыгрыша,
   strategy/side из файла, по t_entry. Режим — rt30_prev строки дня UTC записи.
@@ -24,6 +27,10 @@ MAP = f"{PP}/map-v1.0/btc-regime-days-v1.0.csv"
 MAP_SHA = "2f5644350991f028e589d91804e611cc1819b15854594db939e3144944d99228"
 SET = "/mnt/project-files/data/panel/setups/setups"
 PU7 = "/mnt/project-files/data/panel/setups/placebo_u7/placebo_u7.parquet"
+RU7 = "/mnt/project-files/data/panel/setups/real_u7/real_u7.parquet"
+RU7_SHA = "1f545bf39e09b4fa59d9eaf6684a49b185b34ee08a93d6726362e9a958d5a98c"
+ANS = f"{PP}/exec/33-author-answers-v2.md"
+ANS_SHA = "6faac528fced93a8bc24f65b2f457cced147712166af864594d4194d8545171e"
 LEDGER = "/mnt/project-files/paper/out/trials_ledger.csv"
 OUT = os.environ.get("OWN_OUT", "/mnt/project-files/reports/strategies-2026-12-03/out") + "/ph1"
 RUN_FROM = dt.datetime(2026, 12, 5, 5, 0, tzinfo=dt.timezone.utc)
@@ -67,6 +74,22 @@ def load(synth):
     if synth is not None:
         u["R_net"] = np.random.default_rng(int(synth) + 1).normal(-0.12, 1.8, len(u))
     return sig, sig_all, pla, u
+
+
+def load_like(sig, synth):
+    """П7 v2: ряд real_u7 по uid сигналов зачёта. Возвращает {'fill': df, 'dec': df} или None (нет файла / другой хэш)."""
+    if not os.path.exists(RU7) or sha(RU7) != RU7_SHA:
+        return None
+    cols = ["uid", "row", "hz_fits"] + (["R_net"] if synth is None else [])
+    r = pq.read_table(RU7, columns=cols, filters=[("hz_fits", "==", 1)]).to_pandas()
+    if synth is not None:
+        r["R_net"] = np.random.default_rng(int(synth) + 2).normal(-0.1, 1.8, len(r))
+    base = sig[["uid", "strategy", "side", "date", "kind"]]
+    out = {}
+    for row in ("fill", "dec"):
+        x = r[(r.row == row) & r.R_net.notna()].drop_duplicates("uid")
+        out[row] = base.merge(x[["uid", "R_net"]], on="uid", how="inner")
+    return out
 
 
 def load_map():
@@ -199,7 +222,7 @@ def h1_episodes(sig_r, w, m):
     rows = []
     full = {b: daily(sig_r, b, [BIND[b]]) for b in w}
     nb = {b: len(full[b]) for b in w}
-    for e, g in m.groupby("ep_prev"):
+    for e, g in m[m.index.isin(calendar("all"))].groupby("ep_prev"):    # v2 П1: в пределах дней расчёта
         days = g.index
         reg_e = int(g.rt30_prev.iloc[0]) if len(g) else None
         bs = [b for b in w if BIND[b] == reg_e]
@@ -232,8 +255,9 @@ def h1_without_episode(sig_r, w, cal, m, ep):
 
 
 # ---------------------------------------------------------------- прогон одной метки
-def evaluate(sig, pla, u7, m, label, sig0=None, full=False):
+def evaluate(sig, pla, u7, m, label, sig0=None, full=False, like=None):
     S, P, U = attach(sig, m, label), attach(pla, m, label), attach(u7, m, label)
+    L = {k: attach(v, m, label) for k, v in like.items()} if like else None
     binds = list(BIND)
     w1, w2e, info = weights(S, P, binds)
     _, w2u, info_u = weights(S, U, binds)
@@ -251,6 +275,11 @@ def evaluate(sig, pla, u7, m, label, sig0=None, full=False):
                  H2_engine=h2(S, P, w2e, cal, m), H2_u7=h2(S, U, w2u, cal, m),
                  H2_engine_equal=h2(S, P, eq2e, cal, m), H2_u7_equal=h2(S, U, eq2u, cal, m),
                  H3={bname(b): dict(engine=h3(S, P, b, cal), u7=h3(S, U, b, cal)) for b in binds})
+        if L:                                                    # П7 v2: «подобное с подобным» рядом с u7
+            for row, X in L.items():
+                r[f"H2_u7_like_{row}"] = h2(X, U, w2u, cal, m)
+                for b in binds:
+                    r["H3"][bname(b)][f"like_{row}_minus_u7"] = h3(X, U, b, cal)
         res[per] = r
     if not full:
         return res
@@ -293,7 +322,7 @@ def evaluate(sig, pla, u7, m, label, sig0=None, full=False):
 
 
 # ---------------------------------------------------------------- критерии
-def verdicts(R):
+def verdicts(R, like_ok=False):
     a, p1, p2 = R["all"], R["P1"], R["P2"]
     ep = R["H1_episodes"]
     wo = R["H1_without_top_episode"] or {}
@@ -316,8 +345,14 @@ def verdicts(R):
         ok = bool(e and u)
         note = None
         if b[0] == "range":
-            note = "подобного ряда нет — по записи «не знаем»"
-            ok = False
+            if not like_ok:
+                note = "ряда «подобное с подобным» с правилом бара исполнения нет — по записи «не знаем»"
+                ok = False
+            else:
+                dl = x.get("like_fill_minus_u7", {}).get("est")
+                cond = dl is not None and dl > 0
+                note = f"Δ′ (fill − u7) = {dl}: {'> 0' if cond else 'не > 0'}"
+                ok = bool(ok and cond)
         out["H3"][bname(b)] = dict(engine=bool(e), u7=bool(u), pass_=ok, controls_diverge=bool(e != u), note=note)
     return out
 
@@ -325,18 +360,48 @@ def verdicts(R):
 def ledger_ok():
     if not os.path.exists(LEDGER):
         return False
-    return REC_SHA[:16] in open(LEDGER, encoding="utf-8").read()
+    s = open(LEDGER, encoding="utf-8").read()
+    return REC_SHA[:16] in s and ANS_SHA[:16] in s
+
+
+def ndays(df, b, regs):
+    g = df[(df.strategy == b[0]) & (df.side == b[1]) & df.reg.isin(regs) & df.R_net.notna()]
+    return int(g.date.nunique())
+
+
+def pre():
+    """П3 v2, до первой свечи: число дней в четырёх ячейках H2 (сигнал/плацебо × свой/вне своего) по 15 связкам и обоим
+    плацебо, список исключённых (< 2 дней). Только наличие R_net, значения не читаются в оценки."""
+    sig, sig0, pla, u7 = load(None)
+    m = load_map()
+    S, P, U = attach(sig, m, "rt30_prev"), attach(pla, m, "rt30_prev"), attach(u7, m, "rt30_prev")
+    out, exc = {}, {"engine": [], "u7": []}
+    for b in BIND:
+        r = BIND[b]
+        row = {}
+        for nm, X in (("engine", P), ("u7", U)):
+            cells = dict(signal_own=ndays(S, b, [r]), placebo_own=ndays(X, b, [r]),
+                         signal_other=ndays(S, b, other(r)), placebo_other=ndays(X, b, other(r)))
+            row[nm] = cells
+            if min(cells.values()) < 2:
+                exc[nm].append(bname(b))
+        out[bname(b)] = row
+    like = os.path.exists(RU7) and sha(RU7) == RU7_SHA
+    return dict(stage="до первой свечи: число дней, не средние", period=f"{D0.date()}..{D1.date()}", label="rt30_prev",
+                h2_cells_days=out, h2_excluded=exc, like_series_present=bool(like), like_series_sha256=RU7_SHA if like else None)
 
 
 def run():
     synth = os.environ.get("PH1_SYNTH")
     assert sha(REC) == REC_SHA, "запись PH1 изменена после заморозки"
     assert sha(MAP) == MAP_SHA, "метка режима изменена"
+    assert sha(ANS) == ANS_SHA, "ответы автора v2 изменены"
     if synth is None:
         assert os.environ.get("PH1_RUN") == "journal", "исходы только после строки журнала: PH1_RUN=journal"
         assert dt.datetime.now(dt.timezone.utc) >= RUN_FROM, "записи недели 50: не раньше 05.12 12:00 BKK"
         assert ledger_ok(), "нет строки PH1 в trials_ledger с sha256 записи — вносится до первой свечи"
     sig, sig0, pla, u7 = load(synth)
+    like = load_like(sig, synth)
     m = load_map()
     res = {"mode": "synthetic" if synth is not None else "real", "record_sha256": REC_SHA, "map_sha256": MAP_SHA,
            "n": dict(signals=int(len(sig)), signals_incl_unfilled=int(len(sig0)), placebo_engine=int(len(pla)), u7=int(len(u7))),
@@ -346,22 +411,33 @@ def run():
                "зависит от режима (допущение); в H3 сдвиг остаётся.",
                "Подобного сравнения нет (ряд «вход сигнала + выход u7» к прогону не выдан): H3 по range — «не знаем».",
                "Оба плацебо построены от real с исполненным входом, в зачёт идут real и rejected; строка «только real» рядом.",
-               "Лесенки: R движка = pnl исполненных ступеней / плановый риск всей лестницы (paper/sim.py).",
+               "Лесенки: R движка = pnl исполненных ступеней / плановый риск всей лестницы (paper/sim.py); R у u7 и у "
+               "ряда real_u7 — в единице одного входа: исходный стоп stop_pct от цены входа (одна позиция, без ступеней).",
+               ("Ряд «подобное с подобным» real_u7 (fill, hz_fits = 1, sha256 1f545bf3…) есть: печать рядом с u7, "
+                "условие знака Δ′ > 0 для H3 range." if like else
+                "Ряда «подобное с подобным» с правилом бара исполнения нет (файл отсутствует или другой хэш): H3 по range — «не знаем»."),
                "Holm по семье спринта — у штаба; внутри записи не считается."]}
     # счёт строк до исходов для сверки с ph1_counts (с 01.02.2021)
     Sm = attach(sig, m, "rt30_prev"); Pm = attach(pla, m, "rt30_prev"); Um = attach(u7, m, "rt30_prev")
     res["h3_counts_own_regime"] = {bname(b): dict(engine=int(((Pm.strategy == b[0]) & (Pm.side == b[1]) & (Pm.reg == BIND[b])).sum()),
                                                   u7=int(((Um.strategy == b[0]) & (Um.side == b[1]) & (Um.reg == BIND[b])).sum()))
                                    for b in BIND}
-    res["main"] = evaluate(sig, pla, u7, m, "rt30_prev", sig0=sig0, full=True)
-    res["verdicts"] = verdicts(res["main"])
+    res["main"] = evaluate(sig, pla, u7, m, "rt30_prev", sig0=sig0, full=True, like=like)
+    exc = sorted(set(res["main"]["weights"]["info_engine"]["H2_excluded"]) | set(res["main"]["weights"]["info_u7"]["H2_excluded"]))
+    if exc:
+        res["header"].append("отклонение от §3: исключены из H2 (меньше 2 дней в ячейке) — " + ", ".join(
+            [f"{b} (плацебо движка)" for b in res["main"]["weights"]["info_engine"]["H2_excluded"]] +
+            [f"{b} (u7)" for b in res["main"]["weights"]["info_u7"]["H2_excluded"]]))
+    res["like_series"] = dict(present=bool(like), sha256=RU7_SHA if like else None,
+                              n={k: int(len(v)) for k, v in like.items()} if like else None)
+    res["verdicts"] = verdicts(res["main"], like_ok=bool(like))
     a = res["main"]["all"]
     res["first_line_mde"] = dict(H1=a["H1"]["mde"], H2_engine=a["H2_engine"]["mde"], H2_u7=a["H2_u7"]["mde"],
                                  H3={bname(b): dict(engine=a["H3"][bname(b)]["engine"]["mde"], u7=a["H3"][bname(b)]["u7"]["mde"])
                                      for b in H3_LIST})
     res["print_labels"] = {}
     for lb in ("rt45_prev", "rt60_prev", "map30"):
-        e = evaluate(sig, pla, u7, m, lb)
+        e = evaluate(sig, pla, u7, m, lb, like=like)
         res["print_labels"][lb] = {k: e["all"][k] for k in ("H1", "H2_engine", "H2_u7", "H3")}
     res["hypotheses_in_count"] = 12
     res["t_for_sprint_holm"] = dict(H1=a["H1"]["t"], H2_engine=a["H2_engine"]["t"], H2_u7=a["H2_u7"]["t"],
@@ -377,3 +453,8 @@ def run():
 if __name__ == "__main__":
     if sys.argv[1] == "run":
         run()
+    elif sys.argv[1] == "pre":
+        r = pre()
+        os.makedirs(OUT, exist_ok=True)
+        json.dump(r, open(f"{OUT}/ph1_pre_cells.json", "w"), ensure_ascii=False, indent=1)
+        print(json.dumps(r, ensure_ascii=False, indent=1))
