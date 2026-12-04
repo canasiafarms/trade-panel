@@ -12,7 +12,7 @@ import glob, math, os
 import numpy as np, pandas as pd
 import duckdb
 from scipy import stats
-from . import config as C, ledger as L
+from . import config as C, ledger as L, phase as PH
 
 H = 3_600_000
 SPLIT = "2024-01-01"     # два периода разведки: 2021–2023 и 2024–11.2026
@@ -33,7 +33,9 @@ class Panel:
             raise FileNotFoundError(f"нет файлов панели в {panel_dir}")
         self.con = duckdb.connect()
         self.con.execute("SET threads=4")
-        self.con.execute(f"CREATE VIEW p AS SELECT * FROM read_parquet({files!r}, union_by_name=true)")
+        inner = f"SELECT * FROM read_parquet({files!r}, union_by_name=true)"
+        ph = PH.find(panel_dir, C.PANEL, C.DURABLE)   # фаза BTC v1.0 «в моменте» (f_rt30 ...), см. panel/phase.py
+        self.con.execute("CREATE VIEW p AS " + (PH.hourly_select(ph).format(inner=inner) if ph else inner))
         if not final:   # страховка: открытая панель не должна содержать закрытый период
             mx = self.con.execute("SELECT max(ts) FROM p").fetchone()[0]
             assert mx < _ms(C.CLOSED_FROM), "в открытой панели строки закрытого периода"
@@ -59,7 +61,9 @@ class DailyPanel(Panel):
             path = os.path.join(C.DURABLE, "daily.parquet")
         self.con = duckdb.connect()
         self.con.execute("SET threads=4")
-        self.con.execute(f"CREATE VIEW p AS SELECT *, day AS ts, d_btc_struct AS f_btc_regime FROM read_parquet('{path}')")
+        inner = f"SELECT *, day AS ts, d_btc_struct AS f_btc_regime FROM read_parquet('{path}')"
+        ph = PH.find(os.path.dirname(path), C.PANEL, C.DURABLE)
+        self.con.execute("CREATE VIEW p AS " + (PH.daily_select(ph).format(inner=inner) if ph else inner))
         mx = self.con.execute("SELECT max(ts) FROM p").fetchone()[0]
         assert mx < _ms(C.CLOSED_FROM), "в открытой панели строки закрытого периода"
 
@@ -172,23 +176,25 @@ def _stats(sig, ycol, base_mean, lag=1):
 
 
 def evaluate(name, where, side, outcome, who, hypothesis="", base_where=BASE_WHERE, cooldown_h=24,
-             kind="explore", note="", P=None, log=True):
-    """Разведка на открытом периоде. Возвращает словарь итогов и пишет попытку в журнал."""
+             kind="explore", note="", P=None, log=True, regime_col="f_btc_regime"):
+    """Разведка на открытом периоде. Возвращает словарь итогов и пишет попытку в журнал.
+    regime_col: колонка, по которой расслаивается база (по умолчанию режим BTC D+4H; для фаз v1.0 — "f_rt30",
+    на дневной панели "d_rt30"). Пишется в журнал вместе с итогом."""
     assert side in ("L", "S")
     P = P or panel()
     sgn = 1 if side == "L" else -1
     ycol = outcome
     yexpr = outcome if not outcome.startswith(("y_ret", "dy_ret")) else f"{sgn} * {outcome}"
-    cols = f"sym, ts, f_btc_regime, {yexpr} AS y"
+    cols = f"sym, ts, {regime_col} AS f_btc_regime, {yexpr} AS y"
     q_sig = f"SELECT {cols} FROM p WHERE ({base_where}) AND ({where}) AND {outcome} IS NOT NULL"
     sig = thin(P.sql(q_sig), cooldown_h).rename(columns={"y": ycol})
     # база: случайный вход на любой строке той же базы, в том же режиме BTC D+4H, тот же исход
-    base = P.sql(f"SELECT coalesce(f_btc_regime, -9) AS regime, avg({yexpr}) AS m, count(*) AS n FROM p "
+    base = P.sql(f"SELECT coalesce({regime_col}, -9) AS regime, avg({yexpr}) AS m, count(*) AS n FROM p "
                  f"WHERE ({base_where}) AND {outcome} IS NOT NULL GROUP BY 1")
     base_mean = dict(zip(base.regime, base.m))
     sig["regime"] = sig["f_btc_regime"].fillna(-9)
     res = dict(name=name, side=side, outcome=outcome, where=where, base_where=base_where, cooldown_h=cooldown_h,
-               base_by_regime={str(k): float(v) for k, v in base_mean.items()})
+               regime_col=regime_col, base_by_regime={str(k): float(v) for k, v in base_mean.items()})
     if len(sig) < 10:
         res["all"] = dict(n=int(len(sig)))
     else:
@@ -343,9 +349,13 @@ def enrich(signals, t_col="t_decision", sym_col="sym", hourly=True, daily=True, 
         dp = daily_path or os.path.join(C.PANEL, "daily.parquet")
         if not os.path.exists(dp):
             dp = os.path.join(C.DURABLE, "daily.parquet")
-        dcols = [c for c in duckdb.sql(f"DESCRIBE SELECT * FROM '{dp}'").df()["column_name"] if c.startswith("d_")]
+        src = f"SELECT * FROM read_parquet('{dp}')"
+        ph = PH.find(os.path.dirname(dp), C.PANEL, C.DURABLE)
+        if ph:
+            src = PH.daily_select(ph).format(inner=src)
+        dcols = [c for c in con.execute(f"DESCRIBE {src}").df()["column_name"] if c.startswith("d_")]
         d = con.execute(f"SELECT sig.{sym_col} AS sym_, sig._day, {', '.join('d.' + c for c in dcols)} FROM sig "
-                        f"JOIN '{dp}' d ON d.sym = sig.{sym_col} AND d.day = sig._day").df()
+                        f"JOIN ({src}) d ON d.sym = sig.{sym_col} AND d.day = sig._day").df()
         out = out.merge(d.rename(columns={"sym_": sym_col}), on=[sym_col, "_day"], how="left")
     assert len(out) == len(s), "enrich размножил строки"
     return out.drop(columns=["_ts", "_day"])
