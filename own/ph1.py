@@ -3,7 +3,8 @@
     PH1_SYNTH=<seed> python3 -m own.ph1 run     # проверка кода: R_net НЕ читается, вместо него синтетика
     PH1_RUN=journal  python3 -m own.ph1 run     # реальные исходы: после строки trials_ledger и не раньше 05.12 12:00 BKK
 
-Прочтения исполнителя (exec/30-executor-questions-PH1-HOLD1.md, П1–П7), до исходов.
+Прочтения исполнителя (exec/30-executor-questions-PH1-HOLD1.md, П1–П7) и ответы автора
+(exec/31-author-answers-PH1-HOLD1.md, sha256 c6e55032…), до исходов.
 - Данные: kind real и rejected, author_mode 0, R_net не пуст; дни 01.02.2021…30.11.2026 (t_decision < 01.12.2026).
   Плацебо движка — kind placebo той же стратегии и стороны, по своему t_decision; u7 — row u7, все 3 розыгрыша,
   strategy/side из файла, по t_entry. Режим — rt30_prev строки дня UTC записи.
@@ -142,18 +143,25 @@ def cap_weights(w):
 
 
 def weights(sig_r, pla_r, binds):
-    """До взгляда на средние: только дисперсии и числа дней в своём режиме (P1+P2)."""
+    """До взгляда на средние: только дисперсии и числа дней в своём режиме (P1+P2).
+    Ответ автора П3: связка, у которой в любой из четырёх ячеек H2 меньше 2 дней, в H2 с этим плацебо не входит
+    (печатается отдельно), веса остальных перенормируются."""
     h1, h2 = {}, {}
-    info = {}
+    info, excluded = {}, []
     for b in binds:
         own = [BIND[b]]
         S = daily(sig_r, b, own)
         P = daily(pla_r, b, own)
         sS, nS = float(S.var(ddof=1)), len(S)
         sP, nP = float(P.var(ddof=1)), len(P)
-        info[bname(b)] = dict(n_S=nS, s2_S=sS, n_P=nP, s2_P=sP)
+        cells = [nS, nP, len(daily(sig_r, b, other(BIND[b]))), len(daily(pla_r, b, other(BIND[b])))]
+        info[bname(b)] = dict(n_S=nS, s2_S=sS, n_P=nP, s2_P=sP, h2_cells_days=cells)
         h1[b] = nS / sS if sS > 0 else 0.0
-        h2[b] = 1 / (sS / nS + sP / nP) if nS > 1 and nP > 1 else 0.0
+        if min(cells) < 2:
+            excluded.append(bname(b))
+            continue
+        h2[b] = 1 / (sS / nS + sP / nP)
+    info["H2_excluded"] = excluded
     return cap_weights(h1), cap_weights(h2), info
 
 
@@ -213,7 +221,8 @@ def h1_episodes(sig_r, w, m):
         return dict(rows=[], share_pos=float("nan"))
     C = E[E.counted]
     share = float((C.est > 0).mean()) if len(C) else float("nan")
-    top = int(E.loc[E.contrib.abs().idxmax(), "episode"]) if len(E) else None
+    tot = float(E.contrib.sum())          # = H1 (аддитивно); «наибольший вклад» — по знаку H1 (ответ автора П1)
+    top = int(E.loc[(E.contrib if tot >= 0 else -E.contrib).idxmax(), "episode"]) if len(E) else None
     return dict(rows=E.to_dict("records"), n_counted=int(len(C)), share_pos=share, top_episode=top)
 
 
@@ -229,15 +238,18 @@ def evaluate(sig, pla, u7, m, label, sig0=None, full=False):
     w1, w2e, info = weights(S, P, binds)
     _, w2u, info_u = weights(S, U, binds)
     eq = {b: 1 / len(binds) for b in binds}
+    eq2e = {b: 1 / len(w2e) for b in w2e}
+    eq2u = {b: 1 / len(w2u) for b in w2u}
     res = {"label": label, "role": LABELS[label]}
     res["weights"] = dict(H1={bname(b): v for b, v in w1.items()}, H2_engine={bname(b): v for b, v in w2e.items()},
                           H2_u7={bname(b): v for b, v in w2u.items()}, info_engine=info,
-                          info_u7={k: dict(n_P=v["n_P"], s2_P=v["s2_P"]) for k, v in info_u.items()})
+                          info_u7={k: (dict(n_P=v["n_P"], s2_P=v["s2_P"], h2_cells_days=v["h2_cells_days"]) if isinstance(v, dict) else v)
+                                   for k, v in info_u.items()})
     for per in ("all", "P1", "P2"):
         cal = calendar(per)
         r = dict(H1=h1(S, w1, cal, m), H1_equal=h1(S, eq, cal, m),
                  H2_engine=h2(S, P, w2e, cal, m), H2_u7=h2(S, U, w2u, cal, m),
-                 H2_engine_equal=h2(S, P, eq, cal, m), H2_u7_equal=h2(S, U, eq, cal, m),
+                 H2_engine_equal=h2(S, P, eq2e, cal, m), H2_u7_equal=h2(S, U, eq2u, cal, m),
                  H3={bname(b): dict(engine=h3(S, P, b, cal), u7=h3(S, U, b, cal)) for b in binds})
         res[per] = r
     if not full:
