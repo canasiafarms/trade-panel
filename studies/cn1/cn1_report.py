@@ -117,6 +117,17 @@ def main(out, dry=False):
     passed = (v["all"]["diff"] or -9) >= 0.05 and (v["all"]["t_main"] or 0) > 3 and (v["P1"]["diff"] or -9) > 0 and (v["P2"]["diff"] or -9) > 0 \
         and (v["without_top3"]["diff"] or -9) > 0 and a["K2"]["above_p95"] and (a["R_B"]["all"]["diff"] or -9) > 0
     R["verdict_H_CN1"] = "прошло" if passed else "не прошло"
+    # вторичная строка «ТФ 1H против 4H» (cn1_4h.py): фигура 4h в зоне минус К1 4h, лаг 15 (срок 10 дней + 5)
+    p4 = os.path.join(out, f"cn1_4h{sfx}.parquet")
+    if os.path.exists(p4):
+        global LAG
+        q = pd.read_parquet(p4)
+        lag0, LAG = LAG, 15
+        R["secondary_4h"] = {}
+        for per, Q in (("all", q), ("P1", q[q.P == "P1"]), ("P2", q[q.P == "P2"])):
+            f4, k4 = Q[Q.cls == "fig4_zone"], Q[Q.cls == "K1_4"]
+            R["secondary_4h"][per] = dict(R_A=daily_diff(f4, k4, "R_A"), R_B=daily_diff(f4, k4, "R_B"))
+        LAG = lag0
     json.dump(R, open(os.path.join(out, f"cn1_result{sfx}.json"), "w"), ensure_ascii=False, indent=1, default=str)
     print(R["verdict_H_CN1"], json.dumps(a["R_A"]["all"], ensure_ascii=False))
 
