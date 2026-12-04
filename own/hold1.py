@@ -692,36 +692,51 @@ def run():
         res.setdefault("first_line", {})[nm] = pr
     json.dump(res, open(f"{OUT}/hold1_first_line{tag}.json", "w"), ensure_ascii=False, indent=1, default=str)
     # ----- гипотезы: главная строка (d_univ) и вторая (те же входы с u_main = 1 на E−1, их розыгрыши), v2 Н4
-    rows = {"d_univ": {nm: (main[nm], rnd[nm]) for nm in main}}
-    rows["u_main"] = {}
-    for nm in main:
-        T, Rr = main[nm], rnd[nm]
-        if len(T):
-            keep = T.index[T.u_main == 1]
-            rows["u_main"][nm] = (T.loc[keep], Rr[Rr.sig.isin(keep)] if len(Rr) else Rr)
-        else:
-            rows["u_main"][nm] = (T, Rr)
-    hyp = {rw: {nm: hyp_block(*rows[rw][nm], m) for nm in main} for rw in rows}
+    # прочтения конца данных (до первой свечи, exec/34): A — сделка, не дошедшая до срока к 30.11, закрыта по последнему
+    # close; B — без сигналов, чей срок выходит за 30.11 (E + 30 суток > 01.12), и их розыгрышей. Зачёт — по худшему.
+    cut_E = pd.Timestamp(CUT_MS, unit="ms") - pd.Timedelta(days=30)
+    rows = {}
+    for rd in ("A", "B"):
+        for rw in ("d_univ", "u_main"):
+            rows[(rw, rd)] = {}
+            for nm in main:
+                T, Rr = main[nm], rnd[nm]
+                if not len(T):
+                    rows[(rw, rd)][nm] = (T, Rr)
+                    continue
+                keep = T.index
+                if rw == "u_main":
+                    keep = keep[T.loc[keep, "u_main"] == 1]
+                if rd == "B":
+                    keep = keep[T.loc[keep, "E"] <= cut_E]
+                rows[(rw, rd)][nm] = (T.loc[keep], Rr[Rr.sig.isin(keep)] if len(Rr) else Rr)
+    hyp = {f"{rw}_{rd}": {nm: hyp_block(*rows[(rw, rd)][nm], m) for nm in main} for (rw, rd) in rows}
     res["hypotheses"] = hyp
-    # ----- вердикты: по строке, затем обе строки вместе
+    res["header"].append("Строки зачёта: d_univ и u_main (v2 Н4); прочтения конца данных A (закрыть по последнему close "
+                         "30.11) и B (без входов позже 31.10.2026) — зачёт по худшему (v2 «Общее»), см. exec/34.")
+    # ----- вердикты: по каждой строке и прочтению, затем вместе
     V = {}
-    for rw in rows:
-        V[rw] = {}
+    for key in hyp:
+        V[key] = {}
         for H in ("H1", "H2", "H3"):
-            tl = hyp[rw]["long"].get(H, {}).get("all", {}).get("t") if hyp[rw]["long"].get("n") else None
-            ts = hyp[rw]["short"].get(H, {}).get("all", {}).get("t") if hyp[rw]["short"].get("n") else None
+            tl = hyp[key]["long"].get(H, {}).get("all", {}).get("t") if hyp[key]["long"].get("n") else None
+            ts = hyp[key]["short"].get(H, {}).get("all", {}).get("t") if hyp[key]["short"].get("n") else None
             hb = holm2(tl, ts)
             for nm in ("long", "short"):
-                V[rw][f"{H}_{nm}"] = verdict(hyp[rw][nm].get(H), H, hb[nm])
+                V[key][f"{H}_{nm}"] = verdict(hyp[key][nm].get(H), H, hb[nm])
     fin = {}
-    for k in V["d_univ"]:
-        a_, b_ = V["d_univ"][k]["word"], V["u_main"][k]["word"]
-        if a_ == b_:
-            fin[k] = a_
-        elif "прошла" in (a_, b_) or "явный минус" in (a_, b_):
-            fin[k] = "не пройдено, строки расходятся" if "прошла" in (a_, b_) else "не знаем (строки расходятся)"
+    for k in V["d_univ_A"]:
+        w = {key: V[key][k]["word"] for key in V}
+        ws = set(w.values())
+        if len(ws) == 1:
+            fin[k] = ws.pop()
+            continue
+        by_row = {rw: {w[f"{rw}_A"], w[f"{rw}_B"]} for rw in ("d_univ", "u_main")}
+        if "прошла" in ws:
+            fin[k] = ("не пройдено, строки расходятся" if by_row["d_univ"] != by_row["u_main"]
+                      else "не знаем (прочтения конца данных расходятся)")
         else:
-            fin[k] = "не знаем"
+            fin[k] = "не знаем (строки или прочтения расходятся)"
     res["verdicts_by_row"] = V
     res["verdicts"] = fin
     # ----- обязательная печать
