@@ -316,7 +316,12 @@ def run(force_bg6=False):
         assert os.environ.get("REG2_RUN") == "journal", "исходы только после строки журнала недели 50: REG2_RUN=journal"
         assert dt.datetime.now(dt.timezone.utc) >= RUN_FROM, "записи недели 50: прогон не раньше 05.12 12:00 BKK (PLAN.md Р2)"
     daily, sec, intr = all_votes()
-    res = {"mode": "synthetic" if synth is not None else "real", "shares_pre": shares(pd.concat([daily, sec], axis=1))}
+    res = {"mode": "synthetic" if synth is not None else "real", "shares_pre": shares(pd.concat([daily, sec], axis=1)),
+           "header_notes": ["Условие «разница больше, чем у плацебо» для голоса режима определено слабо: плацебо-входы стоят "
+                            "в другие дни, но тоже получают снос режима; сравнение базы B с разницей плацебо в базе S меряет "
+                            "разные величины. Реализация — как записано; рядом описательно второе прочтение "
+                            "(S_real_vs_placebo_desc: база S, real против плацебо движка). Главный отрицательный контроль — "
+                            "сдвиг 90/180 (штаб спринта, 04.12, до исходов)."]}
     U_B = base_B_rows(synth)
     sig, pla = load_signals(synth)
     u7 = load_u7(sig, synth)
@@ -342,6 +347,8 @@ def run(force_bg6=False):
         res[f] = dict(main_base=MAIN_BASE[f], base_B=rB, base_S=rS, placebo_engine=rP, placebo_u7_desc=rU,
                       conditions=cond, pass_before_holm=ok, neg_control=neg,
                       neg_control_ok=not any(v["passes"] for v in neg.values()), p=p[f"H_BG_{f[1]}"])
+        sa, pa = rS.get("all", {}).get("mean", float("nan")), rP.get("all", {}).get("mean", float("nan"))
+        res[f]["S_real_vs_placebo_desc"] = dict(real_diff=sa, placebo_diff=pa, real_minus_placebo=sa - pa)   # штаб 04.12
         if f == "B4":
             res[f]["base_B_note"] = "доля дней с голосом B4 7.6% / 9.0% (06 §условия Fable) — база B вторая, сила по числу дней"
             res[f]["base_S_top40_desc"] = "не считается: база S — все сигналы, как записано"
