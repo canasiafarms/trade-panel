@@ -57,7 +57,9 @@ def b3_votes(sym=False):
     v = pd.Series(0, index=b.index)
     ev = [(d, -1) for d in b.index[dn.to_numpy()]] + ([(d, 1) for d in b.index[up.to_numpy()]] if sym else [])
     for d, s in sorted(ev):                 # позднее событие перекрывает раннее
-        v[(v.index > d) & (v.index <= d + pd.Timedelta(days=7))] = s
+        # метка бара = его закрытие (00:00 D+1): шок дня D действует на решения D+1…D+7 — метки d … d+6 дней
+        # (исправление реализации до исходов, по сверке со вторым кодом 05.12; было d+1 … d+7)
+        v[(v.index >= d) & (v.index < d + pd.Timedelta(days=7))] = s
     return v.reindex(DAYS).fillna(0)
 
 
@@ -65,6 +67,13 @@ def b4_intraday(rule="4h", **kw):
     """Голос B4 по барам с меткой времени закрытия; возвращает ряд по закрытию бара."""
     b = R2.btc_bars(rule)
     _, S = R2.b4_series(b, dedupe=True, **kw)
+    return S.vote.astype(int)
+
+
+def b4_intraday_nodedupe(rule="1h"):
+    """Печать: 1h без правила дублей (как печать до исходов 06 §, 6.0% / 4.6% дней); вопрос штабу 05.12."""
+    b = R2.btc_bars(rule)
+    _, S = R2.b4_series(b, dedupe=False)
     return S.vote.astype(int)
 
 
@@ -79,7 +88,8 @@ def b5_votes():
     h = pd.read_csv(f"{bg}/etf_eth.csv", parse_dates=["date"]).set_index("date").total_musd
     f = e.add(h.reindex(e.index).fillna(0), fill_value=0).sort_index()
     s10 = f.rolling(10, min_periods=10).sum()
-    pr = s10.rolling(250, min_periods=120).apply(lambda x: (x <= x[-1]).mean(), raw=True)
+    pr = s10.rolling(250, min_periods=250).apply(          # 05.12 до исходов: голос только при полном окне 250 дней
+        lambda x: (x <= x[-1]).mean(), raw=True)
     v = pd.Series(np.select([pr >= 0.8, pr <= 0.2], [1, -1], 0), index=pr.index)
     v.index = v.index + pd.Timedelta(days=2)          # торговый день T известен к D = T + 2 (запись: «обычно D−2»)
     return v[~v.index.duplicated(keep="last")].reindex(DAYS, method="ffill", limit=4).fillna(0).astype(int)
@@ -91,12 +101,13 @@ def all_votes():
     s4e = b4_intraday("4h", edge=0.15)
     s4w = b4_intraday("4h", max_width=0.20)
     s1h = b4_intraday("1h")
+    s1h_nd = b4_intraday_nodedupe("1h")
     sd = b4_intraday("1D")
     daily = pd.DataFrame({"B1": bb["B1"], "B2": bb["B2"], "B3": b3_votes(), "B4": b4_daily(s4)}, index=DAYS).fillna(0).astype(int)
     sec = pd.DataFrame({"B1_contra": -daily.B1, "B2_lag3": bb["B2_lag3_secondary"].reindex(DAYS).fillna(0).astype(int),
-                        "B3_sym": b3_votes(sym=True), "B4_1D": b4_daily(sd), "B4_1h": b4_daily(s1h),
+                        "B3_sym": b3_votes(sym=True), "B4_1D": b4_daily(sd), "B4_1h": b4_daily(s1h), "B4_1h_no_dedupe": b4_daily(s1h_nd),
                         "B4_edge15": b4_daily(s4e), "B4_width20": b4_daily(s4w), "B5_etf_P2": b5_votes()}, index=DAYS)
-    intr = {"B4": s4, "B4_1D": sd, "B4_1h": s1h, "B4_edge15": s4e, "B4_width20": s4w}
+    intr = {"B4": s4, "B4_1D": sd, "B4_1h": s1h, "B4_1h_no_dedupe": s1h_nd, "B4_edge15": s4e, "B4_width20": s4w}
     return daily, sec, intr
 
 
@@ -326,6 +337,10 @@ def run(force_bg6=False):
     sig, pla = load_signals(synth)
     u7 = load_u7(sig, synth)
     res["n"] = dict(base_B_rows=int(len(U_B)), signals=int(len(sig)), placebo=int(len(pla)), u7=int(len(u7)))
+    b0 = U_B.date.min()
+    res["base_B_actual_start"] = dict(first_day=str(b0.date()), days_lost_in_P1=int((b0 - pd.Timestamp(K.P1[0])).days),
+                                      note="d_age_d панели считается от первой строки панели (01.01.2021): вселенная базы B "
+                                           "пуста до этой даты; починка — неделя 51 (штаб 05.12)")
     p = {}
     for f in FEATS:
         intra = intr.get(f) if f == "B4" else None

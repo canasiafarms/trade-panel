@@ -60,6 +60,9 @@ def b4_series(b, P=RL.DEFAULT, edge=None, dedupe=False, max_width=None):
             inside[t] = True
             if not confd:
                 continue
+            tf0 = min(A["t_form"] for A in confd)
+            if sum(A["t_form"] == tf0 for A in confd) > 1:
+                continue                    # уточнение штаба 05.12 до исходов: два главных с одним временем формирования — голоса нет
             S = min(confd, key=lambda A: A["t_form"])
         else:
             inside[t] = True
@@ -69,9 +72,9 @@ def b4_series(b, P=RL.DEFAULT, edge=None, dedupe=False, max_width=None):
         main_tf[t] = S["t_form"]
         pos = (c[t] - S["bot"]) / (S["top"] - S["bot"])
         lo, hi = (1 / 3, 2 / 3) if edge is None else (edge, 1 - edge)
-        if 0 <= pos <= lo:
+        if 0 <= pos < lo:                  # уточнение штаба 05.12 до исходов: ровно на границе трети — не крайняя треть
             vote[t] = 1
-        elif hi <= pos <= 1:
+        elif hi < pos <= 1:
             vote[t] = -1
     return R, pd.DataFrame(dict(vote=vote, inside=inside, conf=conf, main_tf=main_tf), index=b.index)
 
@@ -146,7 +149,7 @@ def b3_share():
     shock = (r1 <= -0.08) | (r3 <= -0.15)
     vote = pd.Series(0, index=b.index)
     for d in b.index[shock.fillna(False).to_numpy()]:
-        vote[(vote.index > d) & (vote.index <= d + pd.Timedelta(days=7))] = -1
+        vote[(vote.index >= d) & (vote.index < d + pd.Timedelta(days=7))] = -1   # метка = закрытие: решения D+1…D+7
     out = {}
     for per, (a, z) in (("P1", K.P1), ("P2", K.P2)):
         m = (vote.index >= pd.Timestamp(a)) & (vote.index <= pd.Timestamp(z) + pd.Timedelta(days=1))
