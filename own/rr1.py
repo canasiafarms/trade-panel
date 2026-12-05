@@ -183,6 +183,54 @@ def simulate(S):
     return T, stat
 
 
+PU7 = "/mnt/project-files/data/panel/setups/placebo_u7/placebo_u7.parquet"
+
+
+def load_m7():
+    """Плацебо m7 (placebo_u7): та же стратегия, монета, месяц, сторона; вход по close свечи (entry_px), стоп и первая цель
+    — те же уровни (stop_px, tgt_px). Второй ряд контроля (штаб 05.12): слово по строгому из двух плацебо."""
+    P = pd.read_parquet(PU7, columns=["uid", "row", "strategy", "side", "symbol", "t_entry", "exit_code", "entry_px", "stop_px", "tgt_px"])
+    P = P[(P.row == "m7") & (P.exit_code != -7) & (P.t_entry < CLOSED_MS) & P.strategy.isin(FAM)].copy()
+    P["fam"] = P.strategy.map(FAM)
+    return P
+
+
+def simulate_m7(P):
+    rows, stat = [], dict(no_bar=0)
+    for sym, g in P.groupby("symbol"):
+        if not has15(sym):
+            continue
+        Y = Sym(sym)
+        if SYNTH is not None:
+            Y = shuffled_sym(Y, int(SYNTH) * 1000 + (abs(hash(sym)) % 997))
+        for r in g.itertuples():
+            k = int(np.searchsorted(Y.t, r.t_entry, side="left"))
+            if k <= 0 or k >= len(Y.t) - 2 or Y.t[k] != r.t_entry or not np.isfinite(Y.c[k - 1]):
+                stat["no_bar"] += 1
+                continue
+            d = int(r.side)
+            e = Y.c[k - 1]
+            st, t1 = e * r.stop_px / r.entry_px, e * r.tgt_px / r.entry_px
+            dist = abs(e - st)
+            if not dist > 0:
+                continue
+            base = dict(id=f"m7:{r.uid}:{r.t_entry}", kind="placebo_m7", strategy=r.strategy, fam=r.fam, symbol=sym, d=d,
+                        t=int(r.t_entry), stop_pct=dist / e)
+            for v, kk in TARGETS.items():
+                tg = t1 if kk is None else e + d * kk * dist
+                x = one(Y, k, d, e, st, tg, HOLD)
+                if x is None:
+                    continue
+                px, jx, code, fs = x
+                rows.append(_row(base, v, d, e, st, px, jx, code, fs, Y, True, abs(tg - e) / dist))
+    T = pd.DataFrame(rows)
+    if len(T):
+        T["date"] = pd.to_datetime(T.t, unit="ms")
+        T["per"] = K.period_of(T.date)
+        T["day"] = T.date.dt.normalize()
+    return T, stat
+
+
 def table(T):
     """Стратегия × цель: доля выигрышей, порог p* = (1 + c) / (1 + k) с фактическими издержками, EV до/после."""
     out = {}
@@ -209,7 +257,7 @@ def p_one(t):
     return float(1 - stats.norm.cdf(t)) if t == t else 1.0
 
 
-def paired(T, P, drop_noexit=True):
+def paired(T, Ps, drop_noexit=True):
     """H-RR-1: EV(Tk) − EV(T0) парно по сигналу (t_main по дням, NW 12); минус то же у плацебо (по дням).
     H-RR-2: свой EV(T3) > 0, t_main > 2. Главный период P1, P2 — знак."""
     def wide(X):
@@ -219,7 +267,7 @@ def paired(T, P, drop_noexit=True):
             W = W.drop(index=[i for i in bad if i in W.index])
         return W.join(X.drop_duplicates("id").set_index("id")[["strategy", "per", "day"]])
     W = wide(T)
-    WP = wide(P) if len(P) else None
+    WPs = {lab: wide(P) for lab, P in Ps.items() if len(P)}
     res, pv = {}, {}
     for st, g0 in W.groupby("strategy"):
         for v in ("T3", "T5"):
@@ -236,18 +284,22 @@ def paired(T, P, drop_noexit=True):
                 mo, no, sdo, to = K.block_t(g[v], g.day, lag=LAG)
                 rr = dict(n=int(len(g)), days=int(n), diff_R=m, t_diff=t, own_R=mo, t_own=to,
                           mde_diff=K.mde(sd, n) if n > 2 else None, mde_own=K.mde(sdo, no) if no > 2 else None)
-                if WP is not None:
+                for lab, WP in WPs.items():
+                    if v not in WP:
+                        continue
                     gp = WP[(WP.strategy == st) & (WP.per == nm) & WP[v].notna() & WP["T0"].notna()]
                     ds = diff.groupby(g.day).mean()
                     dp = (gp[v] - gp["T0"]).groupby(gp.day).mean()
-                    j = pd.concat([ds.rename("s"), dp.rename("p")], axis=1).dropna()
+                    j = pd.concat([ds.rename("s"), dp.rename("p")], axis=1, sort=True).dropna()
                     if len(j) > 2:
                         mx, nx, _, tx = K.block_t((j.s - j.p).to_numpy(), j.index.to_numpy(), lag=LAG)
-                        rr.update(placebo_diff_R=float(dp.mean()), excess_vs_placebo=mx, t_excess=tx, days_both=int(nx))
+                        rr[f"placebo_{lab}"] = dict(diff_R=float(dp.mean()), excess=mx, t_excess=tx, days_both=int(nx))
                 r[nm] = rr
             p1, p2 = r.get("P1", {}), r.get("P2", {})
             c1 = dict(diff_ge_005=(p1.get("diff_R", -9) >= 0.05), t_gt3=(p1.get("t_diff") or 0) > 3,
-                      P2_same_sign=p2.get("diff_R", -9) > 0, excess_vs_placebo_ge_005=(p1.get("excess_vs_placebo", -9) >= 0.05))
+                      P2_same_sign=p2.get("diff_R", -9) > 0)
+            for lab in Ps:                                  # слово по строгому: эффект больше, чем у каждого плацебо
+                c1[f"excess_vs_placebo_{lab}_ge_005"] = (p1.get(f"placebo_{lab}", {}).get("excess", -9) >= 0.05)
             r["H_RR_1"] = dict(conditions=c1, passed_by_record=bool(all(c1.values())), p=p_one(p1.get("t_diff", float("nan"))))
             if v == "T3":
                 c2 = dict(own_gt0=p1.get("own_R", -9) > 0, t_own_gt2=(p1.get("t_own") or 0) > 2)
@@ -275,8 +327,12 @@ def run():
                sim_stats=stat, noexit=dict(signal_rows=int(sig.noexit.sum()), placebo_rows=int(plc.noexit.sum()),
                                            signals=int(sig[sig.noexit == 1].id.nunique())))
     res["table_P1"], res["table_P2"] = table(sig[sig.per == "P1"]), table(sig[sig.per == "P2"])
-    o, pv = paired(sig, plc, drop_noexit=True)
-    o2, pv2 = paired(sig, plc, drop_noexit=False)
+    M7, stat7 = simulate_m7(load_m7())
+    res["sim_stats_m7"] = stat7
+    res["noexit"]["placebo_m7_rows"] = int(M7.noexit.sum()) if len(M7) else 0
+    Ps = {"engine": plc, "m7": M7}
+    o, pv = paired(sig, Ps, drop_noexit=True)
+    o2, pv2 = paired(sig, Ps, drop_noexit=False)
     res["first_line_mde"] = {k: dict(diff=v.get("P1", {}).get("mde_diff"), own=v.get("P1", {}).get("mde_own"))
                              for k, v in o.items()}
     res["paired"], res["paired_with_noexit_print"] = o, o2
@@ -294,7 +350,8 @@ def run():
     res["header"] = ["Главная строка — без сигналов без настоящего выхода (срок не поместился до 30.11.2026); строка с ними — "
                      "paired_with_noexit_print; слово по строгой, p в семью — наибольшее.",
                      "H-RR-2 — t > 2 по записи; p в семью — от того же t.",
-                     "Holm записи по числу модулей — печать; Holm по семье спринта (неделя 51) считает штаб."]
+                     "Holm записи по числу модулей — печать; Holm по семье спринта (неделя 51) считает штаб.",
+                     "Плацебо — два ряда: движка (смещено выбором окна, README) и m7 из placebo_u7 (штаб 05.12); условие «больше плацебо на 0.05R» — для обоих."]
     fn = f"{OUT}/rr1_result{tag}.json"
     json.dump(res, open(fn, "w"), ensure_ascii=False, indent=1, default=float)
     print(fn, json.dumps(stat, ensure_ascii=False))

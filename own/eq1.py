@@ -84,6 +84,27 @@ def load():
     return t, n_closed
 
 
+PU7 = "/mnt/project-files/data/panel/setups/placebo_u7/placebo_u7.parquet"
+
+
+def load_m7():
+    """Плацебо m7 (placebo_u7): та же стратегия, монета, месяц, сторона, вход по close случайной свечи, 7 дней (второй ряд
+    контроля, штаб 05.12). Без настоящего выхода — срок не поместился до 01.12 (выход по времени при t_entry + 7 дн > 01.12)."""
+    cols = ["uid", "row", "strategy", "side", "symbol", "t_entry", "t_exit", "exit_code"] + ([] if SYNTH is not None else ["R_net"])
+    P = pd.read_parquet(PU7, columns=cols)
+    P = P[(P.row == "m7") & (P.exit_code != -7) & (P.t_entry < CLOSED_MS) & P.strategy.isin(FAM)].copy()
+    if SYNTH is not None:
+        P["R_net"] = np.random.default_rng(int(SYNTH) + 7).normal(-0.05, 1.6, len(P))
+    P["noexit"] = (P.exit_code == 0) & (P.t_entry + 7 * 86_400_000 > CLOSED_MS)
+    P["x_ms"] = P.t_exit.astype("int64")
+    P["d"] = P.side.astype(int)
+    P["fam"] = P.strategy.map(FAM)
+    P["date"] = pd.to_datetime(P.t_entry, unit="ms").dt.normalize()
+    P["xday"] = pd.to_datetime(P.x_ms, unit="ms").dt.normalize()
+    P["per"] = K.period_of(P.date)
+    return P
+
+
 # ---------------------------------------------------------------- состояния вкл/выкл
 def daily_series(X):
     """strategy × день закрытия → средний R."""
@@ -231,10 +252,14 @@ def run():
     main, S, ser = block(sig, cal, "main")
     withn, _, _ = block(sig_all, cal, "with_noexit")
     plc, _, _ = block(pla[~pla.noexit], cal, "placebo")
+    M7 = load_m7()
+    plc7, _, _ = block(M7[~M7.noexit], cal, "placebo_m7")
+    res["n"]["placebo_m7"] = int((~M7.noexit).sum())
     res["first_line_mde"] = {q: main[q]["all"]["mde"] for q in WIN}
     res["H_EQ_1"] = main
     res["H_EQ_1_with_noexit_print"] = withn
     res["H_EQ_1_placebo"] = plc
+    res["H_EQ_1_placebo_m7"] = plc7
     res["H_EQ_1_by_family_desc"] = {f: {q: on_off(g, assign(g, S[q]))["all"] for q in WIN} for f, g in sig.groupby("fam")}
     words, pv = {}, {}
     for q in WIN:
@@ -243,8 +268,11 @@ def run():
                         and r["P1"]["diff_R"] == r["P1"]["diff_R"])
         a, b = ok(main[q]), ok(withn[q])
         pv[q] = max(p_one(main[q]["all"]["t"]), p_one(withn[q]["all"]["t"]))
-        words[f"H_EQ_1_{q}"] = dict(passed_by_record=bool(a and b), unstable=bool(a != b), p_family=pv[q],
-                                    placebo_same=bool(abs(plc[q]["all"]["diff_R"] - main[q]["all"]["diff_R"]) < 0.05))
+        ps_e = bool(abs(plc[q]["all"]["diff_R"] - main[q]["all"]["diff_R"]) < 0.05)
+        ps_7 = bool(abs(plc7[q]["all"]["diff_R"] - main[q]["all"]["diff_R"]) < 0.05)
+        # запись: «вкл − выкл» у плацебо такая же — свойство рынка, не стратегии; слово по строгому из двух рядов плацебо
+        words[f"H_EQ_1_{q}"] = dict(passed_by_record=bool(a and b and not ps_e and not ps_7), unstable=bool(a != b),
+                                    p_family=pv[q], placebo_same=ps_e, placebo_m7_same=ps_7)
     res["holm_record_Q"] = holm(pv)
     # без топ-3 монет и без лучшей стратегии (по Q3)
     on3 = assign(sig, S["Q3"])
