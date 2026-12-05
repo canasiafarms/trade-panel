@@ -56,6 +56,9 @@ GEN = ["ash", "clarence", "ob_nf_vgt2", "ob_nf_vmax", "storyline_v2", "ict_fvg",
 
 
 # ---------- данные ----------
+NOEXIT = {}
+
+
 def load(synth=None):
     cols = ["uid", "id", "run", "kind", "strategy", "symbol", "direction", "t_decision", "placebo_of", "univ_v3_ok"]
     if synth is None:
@@ -74,6 +77,14 @@ def load(synth=None):
     n_nan = int(s.R_net.isna().sum())
     print("R_net NaN отброшено:", n_nan)
     s = s[s.R_net.notna()]
+    global NOEXIT
+    t_ = pq.read_table(f"{SET}/setups", columns=["uid", "entry_time", "exit_time"],
+                       filters=[("t_decision", "<", closed_ms)]).to_pandas()
+    noexit = set(t_[t_.entry_time.notna() & t_.exit_time.isna()].uid)        # обрыв прогона движка (неделя 51)
+    NOEXIT = dict(n=int(s.uid.isin(noexit).sum()), dropped=bool(os.environ.get("SEL_DROP_NOEXIT")),
+                  by_kind=s[s.uid.isin(noexit)].kind.value_counts().to_dict())
+    if os.environ.get("SEL_DROP_NOEXIT"):                                  # штаб 05.12: общее правило п. 1
+        s = s[~s.uid.isin(noexit)]
     sig = s[s.kind.isin(["real", "rejected", "shadow_rr"])].copy()
     pla = s[s.kind == "placebo"][["run", "placebo_of", "R_net"]].copy()
     c1 = pd.read_parquet(f"{OUT}/sel1_conditions_pre.parquet",
@@ -305,7 +316,7 @@ def run():
         assert dt.datetime.now(dt.timezone.utc) >= RUN_FROM, "записи недели 50: прогон не раньше 05.12 12:00 BKK (PLAN.md Р2)"
     rng = np.random.default_rng(20261207)
     sig, pla, pu = load(synth)
-    res = {"mode": "synthetic" if synth is not None else "real", "n_signals": int(len(sig)),
+    res = {"mode": "synthetic" if synth is not None else "real", "n_signals": int(len(sig)), "noexit_signals": NOEXIT,
            "header_notes": [
                "Плацебо u7 есть только у kind=real (как и плацебо движка): разность класс − u7 считается на подвыборке "
                "real-сигналов класса, cls_R в ctl_u7 — среднее этой подвыборки (аудит 19b U1, U5).",

@@ -357,11 +357,15 @@ def run(sig, set_path, pu7_path, synth=None, sel2_pass=None):
     if synth is None:
         assert A2.entry_time.notna().all(), "в реальном прогоне R_net не пуст ⇔ вход исполнен"
     A2 = A2[A2.entry_time.notna()]          # в синтетике R_net есть у всех сигналов — оставить исполненные
+    ne = A2.exit_time.isna()                # штаб 05.12, общее правило п. 1: вход без exit_time (обрыв P1 движка) — вне печати
+    noexit = dict(n=int(ne.sum()), by_kind=A2[ne].kind.value_counts().to_dict() if "kind" in A2 else {},
+                  dates=pd.to_datetime(A2[ne].t_decision, unit="ms").dt.strftime("%Y-%m-%d").value_counts().sort_index().to_dict())
+    A2 = A2[~ne]
     qv = load_qv()
     u7 = load_u7(set(A2.uid), pu7_path, synth)
     hr = pd.to_datetime(A2.t_decision, unit="ms").dt.hour
     lines = {"W": A2[hr.between(*W_UTC)], "all_hours": A2}
-    res = dict(notes=list(NOTES), spec="01-day-trade-print-spec-v1.1.md")
+    res = dict(notes=list(NOTES), spec="01-day-trade-print-spec-v1.1.md", noexit_excluded=noexit)
     if sel2_pass is False:
         res["title"] = "Так выглядел бы месяц без доказанного преимущества (SEL2 «не прошло»)"
     elif sel2_pass is True:
