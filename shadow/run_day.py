@@ -90,9 +90,9 @@ def main():
     store.verify(out_p, OUT_COLS)
     if not a.no_download and day_ms >= int(pd.Timestamp(C.CLOSED_FROM, tz="UTC").value // 10**6):
         syms = ",".join(x.strip() for x in open(os.path.join(C.ROOT, "shadow_syms.txt")) if x.strip())
-        subprocess.run([sys.executable, "-m", "panel.download", "dklines15", "dklines", "--symbols", syms,
+        subprocess.run([sys.executable, "-m", "panel.download", "dklines15", "dklines", "funding", "--symbols", syms,
                         "--workers", "16", "--start", C.CLOSED_FROM], check=True)
-        subprocess.run([sys.executable, "-m", "panel.build_raw", "klines15", "klines", "--vault"], check=True)
+        subprocess.run([sys.executable, "-m", "panel.build_raw", "klines15", "klines", "funding", "--vault"], check=True)
         # метка фазы вперёд: закрытия BTC с 01.12 -> замороженный forward_v1.py (дозапись своего файла)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         fw = os.path.join(C.ROOT, "vault", "btc_fwd")

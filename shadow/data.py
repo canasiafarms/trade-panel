@@ -91,9 +91,10 @@ class Ctx:
         step = STEP[tf]
         ts = np.arange(df.ts.iloc[0], df.ts.iloc[-1] + step, step, dtype=np.int64)
         g = df.set_index("ts").reindex(ts)
-        fp = os.path.join(self.parq, "funding", f"{sym}.parquet")
-        if os.path.exists(fp):
-            f = pd.read_parquet(fp).sort_values("ts")
+        fps = [os.path.join(b, "funding", f"{sym}.parquet") for b in (self.parq, os.path.join(self.parq, "_vault"))]
+        fps = [x for x in fps if os.path.exists(x)]
+        if fps:   # история + месячный архив сейфа (за декабрь появится в начале января; до того funding вперёд = 0, флаг)
+            f = pd.concat([pd.read_parquet(x) for x in fps]).sort_values("ts").drop_duplicates("ts")
             cum = np.r_[0.0, np.cumsum(np.nan_to_num(f.rate.to_numpy(float)))]
             fcum = cum[np.searchsorted(f.ts.to_numpy(np.int64), ts, side="right")]
             fund_until = int(f.ts.max())
@@ -101,3 +102,30 @@ class Ctx:
             fcum, fund_until = np.zeros(len(ts)), 0
         return dict(ts=ts, o=g.o.to_numpy(float), h=g.h.to_numpy(float), l=g.l.to_numpy(float), c=g.c.to_numpy(float),
                     fcum=fcum, n_valid=len(ts), delisted=False, fund_until=fund_until, step=step)
+
+
+def _btc_regime_series(ctx):
+    """Простой режим BTC D+4H (как f_btc_regime панели и запись REG2): структура HH/HL на D и на 4h (пивоты ±2, nb.structure);
+    +1 обе вверх, −1 обе вниз, 0 расходятся/диапазон. Возвращает (ts часа-строки, значение на закрытии этого часа)."""
+    from panel import nb
+    from panel.features import resample, map_closed
+    b = ctx.bars("BTCUSDT", "1h", ctx.data_end)
+    ts = np.arange(b.ts.iloc[0], b.ts.iloc[-1] + H, H, dtype=np.int64)
+    g = b.set_index("ts").reindex(ts).reset_index().rename(columns={"index": "ts"})
+    h4, dd = resample(g, 4 * H), resample(g, D)
+    s4 = map_closed(ts, 4 * H, h4.index.to_numpy(np.int64), nb.structure(h4.h.to_numpy(float), h4.l.to_numpy(float), 2))
+    sd = map_closed(ts, D, dd.index.to_numpy(np.int64), nb.structure(dd.h.to_numpy(float), dd.l.to_numpy(float), 2))
+    reg = np.where(np.isnan(sd) | np.isnan(s4), np.nan, np.where(sd == s4, sd, 0))
+    return ts, reg
+
+
+def btc_regime_at(ctx, t_ms):
+    """Режим BTC D+4H, известный в момент t_ms (кратно часу): строка часа t_ms − 1ч (её f_* — на закрытии в t_ms)."""
+    if "_btcreg" not in ctx._cache:
+        ctx._cache["_btcreg"] = _btc_regime_series(ctx)
+    ts, reg = ctx._cache["_btcreg"]
+    i = np.searchsorted(ts, (t_ms // H) * H - H)
+    return float(reg[i]) if i < len(ts) and ts[i] == (t_ms // H) * H - H else float("nan")
+
+
+Ctx.btc_regime_at = btc_regime_at

@@ -101,7 +101,7 @@ def load15(sym, parq="/home/user/data/parquet"):
     from panel.features import cut_frozen
     k = pd.read_parquet(os.path.join(parq, "klines15", f"{sym}.parquet"), columns=["ts", "o", "h", "l", "c", "v", "qv"])
     k = cut_frozen(k).sort_values("ts").drop_duplicates("ts")
-    k = k[k.ts < CLOSED]
+    assert (k.ts < CLOSED).all(), f"{sym}: в открытых данных бар закрытого периода — расчёт остановлен"
     ts = np.arange(k.ts.iloc[0], k.ts.iloc[-1] + M15, M15, dtype=np.int64)
     g = k.set_index("ts").reindex(ts)
     return ts, *(g[x].to_numpy(float) for x in ("o", "h", "l", "c", "v"))

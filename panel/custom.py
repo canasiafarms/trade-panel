@@ -38,6 +38,7 @@ def bar_path(sym, tf="1h", parq=C.PARQ):
         fcum = np.floor((ts - ts[0]) / (8 * H)) * C.FUNDING_FALLBACK
         fb = 1
     closed = int(pd.Timestamp(C.CLOSED_FROM, tz="UTC").value // 10**6)
+    assert ts[-1] < closed, f"{sym}: в открытых данных бар закрытого периода ({C.CLOSED_FROM}) — расчёт остановлен"
     delisted = bool(ts[-1] < closed - 48 * H)
     return dict(ts=ts, o=o, h=h, l=l, c=c, qv=g["qv"].to_numpy(float), fcum=fcum, n_valid=len(ts), delisted=delisted,
                 fund_fallback=fb, step=step)
