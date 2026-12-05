@@ -637,6 +637,9 @@ def verdict(h_, H, hb):
     return dict(word=w, word_no_holm=w0, t=t_, est=a.get("est"), up95=up95, holm=hb)
 
 
+DROP2 = {}
+
+
 def ledger_ok():
     if not os.path.exists(LEDGER):
         return False
@@ -675,6 +678,13 @@ def run():
     for side, nm in ((1, "long"), (-1, "short")):
         T, sk = build(C, candidates(f, side, ctx(f, side)), synth)
         T, Rr, skr = random_entries(C, f, T, synth) if len(T) else (T, pd.DataFrame(), {})
+        if os.environ.get("HOLD1_DROP_CODE2") == "1" and len(T):
+            # штаб 05.12 (правило п. 1): сделки без настоящего выхода — код 2 (данные кончились до срока, выход по
+            # последнему close 30.11) — вне строки; сделка сигнала и розыгрыши убираются по отдельности, день остаётся.
+            # code_near = 2 влечёт code_far = 2 (тот же путь, стоп шире), поэтому фильтр по code_far.
+            DROP2[nm] = dict(signals=int((T.code_far == 2).sum()), draws=int((Rr.code_far == 2).sum()) if len(Rr) else 0)
+            T = T[T.code_far != 2]
+            Rr = Rr[Rr.code_far != 2] if len(Rr) else Rr
         if len(T):
             T["u_main"] = T["u_main"].astype(int)
         main[nm], rnd[nm] = T, Rr
@@ -793,6 +803,7 @@ def run():
         P["portfolio_X3_one"] = portfolio(both, 0.03, 1)
         P["portfolio_X3_three"] = portfolio(both, 0.03, 3)
     res["prints"] = P
+    res["drop_code2"] = dict(on=os.environ.get("HOLD1_DROP_CODE2") == "1", removed=DROP2)
     for nm in ("long", "short"):
         if len(main[nm]):
             main[nm].to_csv(f"{OUT}/hold1_trades_{nm}{tag}.csv", index=False)
