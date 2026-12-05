@@ -83,6 +83,9 @@ def load_qv():
     return d.set_index(["sym", "day"]).qv
 
 
+GOAL_NOEXIT = {}
+
+
 def build_units(g, qv):
     """g — сигналы строки (исполненные), с entry_time/exit_time. → единицы с open/close/qv/uid_min."""
     assert g.entry_time.notna().all() and g.exit_time.notna().all()
@@ -315,11 +318,12 @@ def goal_table(sig, set_path, qv, synth):
     need_uids = set(x.uid[np.logical_or.reduce([v.to_numpy() for v in st.values()])])
     tm = load_times(need_uids, set_path, synth)
     x = x.merge(tm, on="uid", how="left").set_index(x.index)
+    GOAL_NOEXIT.update(n=int((x.entry_time.notna() & x.exit_time.isna()).sum()))
     hr = pd.to_datetime(x.t_decision, unit="ms").dt.hour
     rows = []
     for nm, msk in st.items():
         for hn, hm in (("W", hr.between(*W_UTC)), ("all_hours", pd.Series(True, index=x.index))):
-            g = x[msk & hm & x.entry_time.notna()]
+            g = x[msk & hm & x.entry_time.notna() & x.exit_time.notna()]      # без exit_time — вне печати (штаб 05.12, п. 1)
             U = build_units(g, qv)
             L, _ = line(U, True, True)
             Ln, _ = line(U, True, False)
@@ -399,4 +403,5 @@ def run(sig, set_path, pu7_path, synth=None, sel2_pass=None):
         L["placebo_u7"] = pl
         res[nm] = L
     res["goal_table_s7"] = goal_table(sig, set_path, qv, synth)
+    res["goal_table_s7"]["noexit_excluded_in_goal_window"] = dict(GOAL_NOEXIT)
     return res
