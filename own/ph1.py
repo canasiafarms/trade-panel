@@ -44,6 +44,10 @@ H3_LIST = [("ash", 1), ("ict_fvg", 1), ("ict_ote", 1), ("ob_nf_vgt2", 1), ("ob_n
 LABELS = {"rt30_prev": "зачёт", "rt45_prev": "второй вариант (печать)", "rt60_prev": "печать", "map30": "потолок (печать)"}
 
 
+CLOSED_MS = 1796083200000                                   # 01.12.2026 00:00 UTC
+NOEXIT = {}
+
+
 def bname(b):
     return f"{b[0]}_{'long' if b[1] == 1 else 'short'}"
 
@@ -54,7 +58,7 @@ def sha(fn):
 
 # ---------------------------------------------------------------- данные
 def load(synth):
-    cols = ["uid", "kind", "strategy", "direction", "symbol", "t_decision", "entry_time", "stop_pct", "m_scale", "author_mode"]
+    cols = ["uid", "kind", "strategy", "direction", "symbol", "t_decision", "entry_time", "exit_time", "stop_pct", "m_scale", "author_mode"]
     if synth is None:
         cols.append("R_net")
     s = pq.read_table(SET, columns=cols, filters=[("kind", "in", ["real", "rejected", "placebo"]),
@@ -64,6 +68,18 @@ def load(synth):
     if synth is not None:
         s["R_net"] = np.where(s.entry_time.notna(), np.random.default_rng(int(synth)).normal(-0.06, 1.8, len(s)), np.nan)
     s["side"] = np.where(s.direction == "long", 1, -1)
+    # штаб 05.12 (правило п. 1): вход в закрытом периоде (≥ 01.12.2026) — исключается всегда; сигналы с входом без
+    # настоящего выхода (status open: обрыв P1 движка 12.2023 и открытые на конец данных, R_net оценён) — вне главной
+    # строки при PH1_DROP_NOEXIT=1; «как заморожено» — без этого флага. Значения R_net для отбора не читаются.
+    closed = s.entry_time.notna() & (s.entry_time >= CLOSED_MS)
+    ne = s.entry_time.notna() & s.exit_time.isna() & ~closed
+    NOEXIT.update(entry_in_closed_dropped=int(closed.sum()),
+                  n=int(ne.sum()), by_kind={k: int(v) for k, v in s[ne].groupby("kind").size().items()},
+                  ash_long={k: int(v) for k, v in s[ne & (s.strategy == "ash") & (s.side == 1)].groupby("kind").size().items()},
+                  dropped=bool(os.environ.get("PH1_DROP_NOEXIT") == "1"))
+    s = s[~closed]
+    if NOEXIT["dropped"]:
+        s = s[~ne.loc[s.index]]
     sig_all = s[s.kind.isin(["real", "rejected"])].copy()                   # включая неисполненные (для 0R второго ряда)
     sig = sig_all[sig_all.R_net.notna()].copy()
     pla = s[(s.kind == "placebo") & s.R_net.notna()].copy()
@@ -428,6 +444,11 @@ def run():
         res["header"].append("отклонение от §3: исключены из H2 (меньше 2 дней в ячейке) — " + ", ".join(
             [f"{b} (плацебо движка)" for b in res["main"]["weights"]["info_engine"]["H2_excluded"]] +
             [f"{b} (u7)" for b in res["main"]["weights"]["info_u7"]["H2_excluded"]]))
+    res["noexit_signals"] = dict(NOEXIT)
+    res["header"].append(f"Сигналы с входом без настоящего выхода (status open): {NOEXIT['n']} "
+                         f"({NOEXIT['by_kind']}; ash_long {NOEXIT['ash_long']}) — "
+                         + ("исключены из этой строки (штаб 05.12, правило п. 1)." if NOEXIT["dropped"] else "в строке, как заморожено.")
+                         + f" Вход в закрытом периоде исключён: {NOEXIT['entry_in_closed_dropped']}.")
     res["like_series"] = dict(present=bool(like), sha256=RU7_SHA if like else None,
                               n={k: int(len(v)) for k, v in like.items()} if like else None)
     res["verdicts"] = verdicts(res["main"], like_ok=bool(like))
