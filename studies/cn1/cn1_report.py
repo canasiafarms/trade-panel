@@ -96,8 +96,12 @@ def main(out, dry=False):
         sec["K3_out_fig_minus_nofig_B"] = daily_diff(k3f, k3n, "R_B")
         # крупное поглощение (тело >= 1 ATR14(1h) на t-1): нужна колонка big из событий панели
         if "big" in U:
-            eb, es = fig[fig.engulf & fig.big], fig[fig.engulf & ~fig.big]
-            kb, kr = k1[k1.up & k1.big], k1[~(k1.up & k1.big)]
+            # big неизвестен у 30 событий (нет ATR на t-1 при слиянии): в эти ячейки не идут, число — в big_unknown
+            fk, k1k = fig[fig.big.notna()].copy(), k1[k1.big.notna()].copy()
+            fk["big"], k1k["big"] = fk.big.astype(bool), k1k.big.astype(bool)
+            sec["big_unknown"] = dict(fig=int(fig.big.isna().sum()), K1=int(k1.big.isna().sum()))
+            eb, es = fk[fk.engulf & fk.big], fk[fk.engulf & ~fk.big]
+            kb, kr = k1k[k1k.up & k1k.big], k1k[~(k1k.up & k1k.big)]
             sec["big_cells"] = {nm: dict(n=int(len(X)), R_B=round(float(X.R_B.mean()), 4), mv24=round(float(X.mv24_atr.mean()), 4),
                                          R_A=round(float(X.R_A.mean()), 4)) for nm, X in
                                 (("engulf_big", eb), ("engulf_small", es), ("K1_dir_big", kb), ("K1_rest", kr))}
