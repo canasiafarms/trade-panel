@@ -109,6 +109,9 @@ def main():
         print("daily_fwd:", (r2.stdout.strip().splitlines() or [r2.stderr[-300:]])[-1][:300])
         r3 = subprocess.run([sys.executable, "-m", "shadow.engine_day", "--day", dstr_], capture_output=True, text=True, cwd=root)
         print("engine_day:", (r3.stdout.strip().splitlines() or [r3.stderr[-300:]])[-1][:300])
+        # R_net движка по ash лонг вперёд (строка А доски), вслепую, когда срок сделок дня прошёл (D + 21 дн.)
+        r4 = subprocess.run([sys.executable, "-W", "ignore", "-m", "shadow.engine_outcome"], capture_output=True, text=True, cwd=root)
+        print("engine_outcome:", ((r4.stdout.strip().splitlines() or [r4.stderr[-300:]])[-1] if (r4.stdout + r4.stderr).strip() else "дней нет")[:300])
     ctx = Ctx(day_ms, data_end_ms=data_end)
     cm, wt, dstr = commit(), now.strftime("%Y-%m-%dT%H:%M:%SZ"), day.strftime("%Y-%m-%d")
     done_ctx = {(r["day_utc"], r["rule_id"]) for r in old_rows if r["row_type"] == "context"}
