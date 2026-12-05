@@ -129,3 +129,14 @@ def btc_regime_at(ctx, t_ms):
 
 
 Ctx.btc_regime_at = btc_regime_at
+
+
+def engine_signals(ctx, day_ms=None):
+    """Сигналы генераторов движка за день (shadow/engine_day.py); пусто, если файла дня нет. Только поля сигнала."""
+    import os
+    day_ms = ctx.day if day_ms is None else day_ms
+    p = os.path.join("/mnt/project-files/shadow/engine_signals", pd.Timestamp(day_ms, unit="ms", tz="UTC").strftime("%Y-%m-%d") + ".parquet")
+    return pd.read_parquet(p) if os.path.exists(p) else pd.DataFrame()
+
+
+Ctx.engine_signals = engine_signals

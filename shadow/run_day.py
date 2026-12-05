@@ -88,6 +88,7 @@ def main():
     rows_p, out_p, log_p = (os.path.join(a.out, f) for f in ("rows.csv", "outcomes.csv", "run_log.csv"))
     _, _, old_rows = store.verify(rows_p, ROW_COLS)
     store.verify(out_p, OUT_COLS)
+    dstr_ = day.strftime("%Y-%m-%d")
     if not a.no_download and day_ms >= int(pd.Timestamp(C.CLOSED_FROM, tz="UTC").value // 10**6):
         syms = ",".join(x.strip() for x in open(os.path.join(C.ROOT, "shadow_syms.txt")) if x.strip())
         subprocess.run([sys.executable, "-m", "panel.download", "dklines15", "funding", "--symbols", syms,
@@ -106,6 +107,8 @@ def main():
         assert r.returncode == 0, "forward_v1.py: ошибка, тень не пишется"
         r2 = subprocess.run([sys.executable, "-m", "shadow.daily_fwd"], capture_output=True, text=True, cwd=root)
         print("daily_fwd:", (r2.stdout.strip().splitlines() or [r2.stderr[-300:]])[-1][:300])
+        r3 = subprocess.run([sys.executable, "-m", "shadow.engine_day", "--day", dstr_], capture_output=True, text=True, cwd=root)
+        print("engine_day:", (r3.stdout.strip().splitlines() or [r3.stderr[-300:]])[-1][:300])
     ctx = Ctx(day_ms, data_end_ms=data_end)
     cm, wt, dstr = commit(), now.strftime("%Y-%m-%dT%H:%M:%SZ"), day.strftime("%Y-%m-%d")
     done_ctx = {(r["day_utc"], r["rule_id"]) for r in old_rows if r["row_type"] == "context"}
