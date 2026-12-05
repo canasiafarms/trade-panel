@@ -60,9 +60,13 @@ def load(synth=None):
     cols = ["uid", "id", "run", "kind", "strategy", "symbol", "direction", "t_decision", "placebo_of", "univ_v3_ok"]
     if synth is None:
         cols.append("R_net")
-    s = pq.read_table(f"{SET}/setups", columns=cols).to_pandas()
+    closed_ms = int(pd.Timestamp("2026-12-01", tz="UTC").value // 10**6)
+    # закрытый период с 01.12.2026: строки не читаются (фильтр при чтении); их uid — только для проверки ниже
+    s = pq.read_table(f"{SET}/setups", columns=cols, filters=[("t_decision", "<", closed_ms)]).to_pandas()
+    closed_uid = set(pq.read_table(f"{SET}/setups", columns=["uid"], filters=[("t_decision", ">=", closed_ms)])
+                     .to_pandas().uid)
     s["date"] = pd.to_datetime(s.t_decision, unit="ms").dt.normalize()
-    s = s[s.date <= P2_END]                                     # закрытый период с 01.12.2026 не трогаем
+    assert (s.date <= P2_END).all(), "строка закрытого периода прошла фильтр — расчёт остановлен"
     s["d"] = np.where(s.direction == "long", 1, -1)
     if synth is not None:
         rng = np.random.default_rng(int(synth))
@@ -75,6 +79,9 @@ def load(synth=None):
     c1 = pd.read_parquet(f"{OUT}/sel1_conditions_pre.parquet",
                          columns=["uid", "K1", "K1_branch", "K2", "K3", "K4", "K5", "K6", "K7", "n_ok", "A"])
     c2 = pd.read_parquet(f"{OUT}/sel2_conditions_pre.parquet", columns=["uid", "K6p", "n_ok_p", "u_prev"])
+    for nm, cx in (("sel1", c1), ("sel2", c2)):
+        bad = cx.uid.isin(closed_uid)
+        assert not bad.any(), f"{nm}_conditions_pre: {int(bad.sum())} сигнал(ов) закрытого периода (≥ 01.12.2026) — расчёт остановлен"
     sig = sig.merge(c1, on="uid", how="inner").merge(c2, on="uid", how="inner")
     sig["per"] = K.period_of(sig.date)
     sig["month"] = sig.date.dt.to_period("M").astype(str)
