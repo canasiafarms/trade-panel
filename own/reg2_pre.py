@@ -168,11 +168,12 @@ def b1_b2_votes():
     days = pd.date_range("2020-12-01", "2026-12-03", freq="D")
     f = pd.read_csv(f"{BG}/fng.csv", parse_dates=["date"]).set_index("date").value.reindex(
         pd.date_range("2018-02-01", "2026-12-03"))
-    f7 = f.shift(1).rolling(7, min_periods=5).mean()
+    f7 = f.shift(1).rolling(7, min_periods=7).mean()          # правило штаба 05.12: окно полное
     b1 = pd.Series(np.select([f7 <= 25, f7 >= 75], [-1, 1], 0), index=f7.index).reindex(days)
     s = pd.read_csv(f"{BG}/stables.csv", parse_dates=["date"]).set_index("date").total_usd
     ch = s.pct_change(30)
-    pr = ch.rolling(365, min_periods=300).apply(lambda x: (x <= x[-1]).mean(), raw=True)
+    pr = ch.rolling(365, min_periods=365).apply(        # правило штаба 05.12: окно полное
+        lambda x: (x <= x[-1]).mean(), raw=True)
     out = {}
     for lag, nm in ((1, "B2"), (3, "B2_lag3_secondary")):
         p_ = pr.shift(lag)
