@@ -8,11 +8,11 @@
 Открытый период — только строки ts < CLOSED_FROM (физически другого в открытой панели нет).
 Закрытый период — только final_check(prereg_id): нужна запись до прогона, доступ журналируется.
 """
-import glob, math, os
+import glob, math, os, re
 import numpy as np, pandas as pd
 import duckdb
 from scipy import stats
-from . import config as C, ledger as L, phase as PH
+from . import config as C, ledger as L, phase as PH, structure as ST
 
 H = 3_600_000
 SPLIT = "2024-01-01"     # два периода разведки: 2021–2023 и 2024–11.2026
@@ -35,12 +35,22 @@ class Panel:
         self.con.execute("SET threads=4")
         inner = f"SELECT * FROM read_parquet({files!r}, union_by_name=true)"
         ph = PH.find(panel_dir, C.PANEL, C.DURABLE)   # фаза BTC v1.0 «в моменте» (f_rt30 ...), см. panel/phase.py
-        self.con.execute("CREATE VIEW p AS " + (PH.hourly_select(ph).format(inner=inner) if ph else inner))
+        inner = PH.hourly_select(ph).format(inner=inner) if ph else inner
+        sd = ST.find(panel_dir, C.PANEL, C.DURABLE)   # структура v0.2 (f_st_*), см. panel/structure.py
+        self._views(inner, ST.hourly_select(sd) if sd else None)
         if not final:   # страховка: открытая панель не должна содержать закрытый период
             mx = self.con.execute("SELECT max(ts) FROM p").fetchone()[0]
             assert mx < _ms(C.CLOSED_FROM), "в открытой панели строки закрытого периода"
 
+    def _views(self, inner, st_select):
+        """p0 — панель без структуры; p — с колонками *_st_* (присоединение таблиц структуры стоит ~15 с на запрос
+        по всей панели, поэтому запрос без *_st_* идёт по p0; результат тот же — колонки p0 ⊂ p, строки те же)."""
+        self.con.execute("CREATE VIEW p0 AS " + inner)
+        self.con.execute("CREATE VIEW p AS " + (st_select.format(inner="SELECT * FROM p0") if st_select else "SELECT * FROM p0"))
+
     def sql(self, q):
+        if "_st_" not in q and not q.lstrip().upper().startswith("DESCRIBE"):
+            q = re.sub(r"\b(FROM|JOIN)\s+p\b(?!\.)", r"\1 p0 AS p", q)
         return self.con.execute(q).df()
 
     def rows(self, where, cols):
@@ -63,7 +73,9 @@ class DailyPanel(Panel):
         self.con.execute("SET threads=4")
         inner = f"SELECT *, day AS ts, d_btc_struct AS f_btc_regime FROM read_parquet('{path}')"
         ph = PH.find(os.path.dirname(path), C.PANEL, C.DURABLE)
-        self.con.execute("CREATE VIEW p AS " + (PH.daily_select(ph).format(inner=inner) if ph else inner))
+        inner = PH.daily_select(ph).format(inner=inner) if ph else inner
+        sd = ST.find(os.path.dirname(path), C.PANEL, C.DURABLE)
+        self._views(inner, ST.daily_select(sd) if sd else None)
         mx = self.con.execute("SELECT max(ts) FROM p").fetchone()[0]
         assert mx < _ms(C.CLOSED_FROM), "в открытой панели строки закрытого периода"
 
@@ -353,6 +365,9 @@ def enrich(signals, t_col="t_decision", sym_col="sym", hourly=True, daily=True, 
         ph = PH.find(os.path.dirname(dp), C.PANEL, C.DURABLE)
         if ph:
             src = PH.daily_select(ph).format(inner=src)
+        sd = ST.find(os.path.dirname(dp), C.PANEL, C.DURABLE)
+        if sd:
+            src = ST.daily_select(sd).format(inner=src)
         dcols = [c for c in con.execute(f"DESCRIBE {src}").df()["column_name"] if c.startswith("d_")]
         d = con.execute(f"SELECT sig.{sym_col} AS sym_, sig._day, {', '.join('d.' + c for c in dcols)} FROM sig "
                         f"JOIN ({src}) d ON d.sym = sig.{sym_col} AND d.day = sig._day").df()
