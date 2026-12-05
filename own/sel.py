@@ -162,7 +162,10 @@ def vs_all(u_cls, u_all):
     b = u_all.groupby("date").R.mean().reindex(a.index)
     diff = (a - b).dropna()
     m, n, sd, t = K.block_t(diff.to_numpy(), diff.index, lag=LAG)
-    return dict(diff_R=m, days=int(n), t_main=t)
+    # после сверки 05.12 (аудит п. 1, штаб): SEL2 п. 6 «тот же вес по единицам» — разность средних по единицам;
+    # вес по дням (diff_R) печатается рядом. SEL1 вес не называет: печать обеих, слово по строгой.
+    du = float(u_cls.R.mean() - u_all.R.mean()) if len(u_cls) and len(u_all) else float("nan")
+    return dict(diff_R=m, diff_R_units=du, days=int(n), t_main=t)
 
 
 def ladder(g, col):
@@ -285,6 +288,8 @@ def claim(g_cls, g_all, pla, rng, counted, gens_drop, g_all2=None, pu=None):
         r["ctl_day_side_allpool"] = ctl_same_day_side(u, units(g_all2), rng)
         r["ctl_gen_side_month_allpool"] = ctl_gen_side_month(g_cls, g_all2, rng)
     r["p"] = p_one(tc)
+    if counted and not (r["t_main"] > 0 and r["t_week"] > 0):
+        r["p"] = 1.0          # после сверки 05.12 (штаб): запись требует оба t > 0; иначе p в семью = 1
     return r
 
 
@@ -318,6 +323,7 @@ def run():
         assert os.environ.get("SEL_RUN") == "journal", "исходы только после строки журнала (недели 50): SEL_RUN=journal"
         assert dt.datetime.now(dt.timezone.utc) >= RUN_FROM, "записи недели 50: прогон не раньше 05.12 12:00 BKK (PLAN.md Р2)"
     rng = np.random.default_rng(20261207)
+    S1.OUT = OUT          # после сверки 05.12: сдвиг режима — от стороны этого прохода (reg_votes.csv в OUT), не «как построена»
     sig, pla, pu = load(synth)
     res = {"mode": "synthetic" if synth is not None else "real", "n_signals": int(len(sig)), "noexit_signals": NOEXIT,
            "header_notes": [
@@ -342,7 +348,8 @@ def run():
     vs_p = {p: vs_all(units(A[A.per == p]), units(allu[allu.per == p])) for p in ("P1", "P2")}
     h2 = dict(ladder=lad, vs_all=vs, vs_all_by_per=vs_p,
               pass_=bool((lad["t_slope"] or 0) > 3 and lad["slope_mean"] > 0
-                         and all(v["diff_R"] >= 0.15 for v in vs_p.values()) and (vs["t_main"] or 0) > 3))
+                         and all(v["diff_R"] >= 0.15 and v["diff_R_units"] >= 0.15 for v in vs_p.values())
+                         and (vs["t_main"] or 0) > 3))
     t2 = min(lad["t_slope"] if lad["t_slope"] == lad["t_slope"] else -9, vs["t_main"] if vs["t_main"] == vs["t_main"] else -9)
     h2["p"] = p_one(t2)
     res["H_SEL_1"], res["H_SEL_2"] = h1, h2
@@ -359,7 +366,8 @@ def run():
         mean_ge_015=h3["all"].get("mean_R", -9) >= 0.15, t_counted_gt3=(h3["t_counted"] or 0) > 3,
         P1_pos=h3["P1"].get("mean_R", -9) > 0, P2_pos=h3["P2"].get("mean_R", -9) > 0,
         no_top3_pos=h3["no_top3"]["mean_R"] > 0, no_clarence_pos=c["mean_R"] > 0,
-        vs_top40_ge_015=h3["vs_all"]["diff_R"] >= 0.15,
+        vs_top40_ge_015=h3["vs_all"]["diff_R_units"] >= 0.15,                       # по тексту п. 6 (после сверки)
+        vs_top40_ge_015_days_print=h3["vs_all"]["diff_R"] >= 0.15,
         ctl_day_side=h3["ctl_day_side"]["pass_"], ctl_gen_side_month=h3["ctl_gen_side_month"]["pass_"],
         ctl_day_side_allpool=h3["ctl_day_side_allpool"]["pass_"],
         ctl_gen_side_month_allpool=h3["ctl_gen_side_month_allpool"]["pass_"],
