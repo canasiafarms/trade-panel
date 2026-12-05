@@ -90,8 +90,11 @@ def main():
     store.verify(out_p, OUT_COLS)
     if not a.no_download and day_ms >= int(pd.Timestamp(C.CLOSED_FROM, tz="UTC").value // 10**6):
         syms = ",".join(x.strip() for x in open(os.path.join(C.ROOT, "shadow_syms.txt")) if x.strip())
-        subprocess.run([sys.executable, "-m", "panel.download", "dklines15", "dklines", "funding", "metrics", "--symbols", syms,
+        subprocess.run([sys.executable, "-m", "panel.download", "dklines15", "funding", "--symbols", syms,
                         "--workers", "16", "--start", C.CLOSED_FROM], check=True)
+        # 1h-свечи и metrics — по всем монетам (продолжение дневной панели shadow/daily_fwd.py)
+        subprocess.run([sys.executable, "-m", "panel.download", "dklines", "metrics", "--workers", "32",
+                        "--start", C.CLOSED_FROM], check=True)
         subprocess.run([sys.executable, "-m", "panel.build_raw", "klines15", "klines", "funding", "metrics", "--vault"], check=True)
         # метка фазы вперёд: закрытия BTC с 01.12 -> замороженный forward_v1.py (дозапись своего файла)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -101,6 +104,8 @@ def main():
                            cwd=os.path.dirname(data_mod.PHASE_FWD))
         print(r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-300:])
         assert r.returncode == 0, "forward_v1.py: ошибка, тень не пишется"
+        r2 = subprocess.run([sys.executable, "-m", "shadow.daily_fwd"], capture_output=True, text=True, cwd=root)
+        print("daily_fwd:", (r2.stdout.strip().splitlines() or [r2.stderr[-300:]])[-1][:300])
     ctx = Ctx(day_ms, data_end_ms=data_end)
     cm, wt, dstr = commit(), now.strftime("%Y-%m-%dT%H:%M:%SZ"), day.strftime("%Y-%m-%d")
     done_ctx = {(r["day_utc"], r["rule_id"]) for r in old_rows if r["row_type"] == "context"}
