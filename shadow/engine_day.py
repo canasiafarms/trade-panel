@@ -81,10 +81,12 @@ def build_cache(symbols, out=CACHE_FWD):
             x.to_pickle(os.path.join(out, "funding", f"{s}.pkl"))
 
 
-def run_engine(t_from, t_to, symbols, cache, code_dir=CODE_DIR, workers=4):
+def run_engine(t_from, t_to, symbols, cache, code_dir=CODE_DIR, workers=4, hist=False):
+    """hist=True — классификация «как в setups.parquet» (shadow/engine_hist_run.py: без эр после 30.11)."""
     tmp = tempfile.mkdtemp(prefix="eng_")
     env = dict(os.environ, PAPER_CACHE=cache)
-    r = subprocess.run([sys.executable, "-W", "ignore", "backtest.py", t_from, t_to, "--symbols", ",".join(symbols),
+    entry = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine_hist_run.py") if hist else "backtest.py"
+    r = subprocess.run([sys.executable, "-W", "ignore", entry, t_from, t_to, "--symbols", ",".join(symbols),
                         "--strategies", STRATS, "--workers", str(workers), "--out", tmp,
                         "--ledger", os.path.join(tmp, "ledger.csv")], cwd=code_dir, env=env, capture_output=True, text=True)
     if r.returncode != 0:
@@ -95,6 +97,24 @@ def run_engine(t_from, t_to, symbols, cache, code_dir=CODE_DIR, workers=4):
     con.close()
     shutil.rmtree(tmp, ignore_errors=True)
     return df
+
+
+HKEY = ["strategy", "variant", "symbol", "direction", "t_signal", "plan_entry", "stop", "tps"]
+
+
+def attach_hist(out, hd):
+    """kind_hist / gate_fail_hist — классификация того же сигнала без эр после 30.11 (как в setups.parquet).
+    Генераторы от ворот не зависят: набор сигналов обоих прогонов обязан совпасть (иначе — остановка)."""
+    hd = hd[hd.kind != "confluence"]
+    o = out[out.kind != "confluence"]
+    k = lambda x: x[HKEY].astype(str).agg("|".join, axis=1)
+    a, b = k(o), k(hd)
+    assert sorted(a) == sorted(b), f"наборы сигналов разные: {len(set(a) ^ set(b))} ключей"
+    assert not b.duplicated().any(), "ключ сигнала не уникален"
+    m = dict(zip(b, zip(hd.kind.astype(str), hd.gate_fail.astype(str))))
+    out["kind_hist"] = [m[x][0] if x in m else "" for x in k(out)]          # confluence — пусто
+    out["gate_fail_hist"] = [m[x][1] if x in m else "" for x in k(out)]
+    return out
 
 
 def main():
@@ -116,10 +136,11 @@ def main():
     k = pd.read_pickle(os.path.join(CACHE_FWD, "k15", "BTCUSDT.pkl"))
     n_day = int(((k.index >= day_ms) & (k.index < day_ms + D)).sum())
     assert n_day == 96, f"{ds}: у BTC {n_day} баров 15m из 96 — день не закрыт в сейфе"
-    df = run_engine((day - pd.Timedelta(days=WARMUP_D)).strftime("%Y-%m-%d"), (day + pd.Timedelta(days=1)).strftime("%Y-%m-%d"),
-                    S, CACHE_FWD, a.code)
-    df = df[(df.t_signal >= day_ms) & (df.t_signal < day_ms + D) & (df.kind != "placebo")]
-    out = df[[c for c in KEEP if c in df.columns]].copy()
+    w0, w1 = (day - pd.Timedelta(days=WARMUP_D)).strftime("%Y-%m-%d"), (day + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    sel = lambda x: x[(x.t_signal >= day_ms) & (x.t_signal < day_ms + D) & (x.kind != "placebo")]
+    df = sel(run_engine(w0, w1, S, CACHE_FWD, a.code))
+    hd = sel(run_engine(w0, w1, S, CACHE_FWD, a.code, hist=True))
+    out = attach_hist(df[[c for c in KEEP if c in df.columns]].copy(), hd)
     ctx = Ctx(day_ms)
     reg = ctx.regime() or {}
     out["rt30_prev"] = reg.get("rt30_prev", np.nan)
