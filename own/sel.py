@@ -83,6 +83,9 @@ def load(synth=None):
     noexit = set(t_[t_.entry_time.notna() & t_.exit_time.isna()].uid)        # обрыв прогона движка (неделя 51)
     NOEXIT = dict(n=int(s.uid.isin(noexit).sum()), dropped=bool(os.environ.get("SEL_DROP_NOEXIT")),
                   by_kind=s[s.uid.isin(noexit)].kind.value_counts().to_dict())
+    entry_closed = set(t_[t_.entry_time >= closed_ms].uid)                  # вход в закрытом периоде — вне расчёта всегда
+    NOEXIT["entry_in_closed_dropped"] = int(s.uid.isin(entry_closed).sum())
+    s = s[~s.uid.isin(entry_closed)]
     if os.environ.get("SEL_DROP_NOEXIT"):                                  # штаб 05.12: общее правило п. 1
         s = s[~s.uid.isin(noexit)]
     sig = s[s.kind.isin(["real", "rejected", "shadow_rr"])].copy()
