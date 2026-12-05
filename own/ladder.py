@@ -16,6 +16,7 @@ fill_t — закрытие 15m-бара исполнения (как entry_time
   (Σ доля_k · |цена_k − стоп|); результат в R и в % депо при риске RISK на сделку.
 """
 import numpy as np
+from . import sim15 as Z
 
 BAR = 900_000
 
@@ -102,7 +103,7 @@ def ladder_trade(Y, d, steps, stop, target, n_bars, cost_side, cost_maker, marke
     for q, px, kf, mkt in pos:
         gross = q * d * (exit_px - px)
         c_in = (cost_side if mkt else cost_maker) * q * px
-        c_out = (cost_maker if code == 1 else cost_side) * q * exit_px
+        c_out = (cost_maker if code == 1 else cost_side) * q * (px if Z.EXIT_BASE == "entry" else exit_px)
         fund = Y.fund(Y.t[kf + 1] if kf + 1 < len(Y.t) else Y.t[kf], t_exit) * q * px * d
         g += gross
         net += gross - c_in - c_out - fund

@@ -1,7 +1,7 @@
 """RR1 — все стратегии с целью 2R/3R/5R при том же стопе (запись 02-prereg-SR1-EQ1-RR1-v1.0.md, раздел RR1).
 
     RR1_SYNTH=<seed> python3 -m own.rr1 run    # проверка кода: 15m-путь перемешан, исходы НЕ читаются
-    RR1_RUN=journal  python3 -m own.rr1 run    # реальные исходы: неделя 51, после строки trials_ledger
+    OWN_EXIT_FEE_BASE=entry RR1_RUN=journal python3 -m own.rr1 run    # реальные исходы: неделя 51, после строки trials_ledger
 
 Подготовка к неделе 51 (05.12, до исходов):
 - Данные: setups ветки панели (A00…B04), author_mode = 0, t_decision < 01.12.2026; сигналы — real / rejected / shadow_rr,
@@ -314,6 +314,7 @@ def run():
     assert os.path.exists(PREREG), "запись RR1 не заморожена"
     if SYNTH is None:
         assert os.environ.get("RR1_RUN") == "journal", "исходы только с RR1_RUN=journal"
+        assert Z.EXIT_BASE == "entry", "неделя 51: OWN_EXIT_FEE_BASE=entry (штаб 05.12: база комиссии выхода — цена входа)"
         assert dt.datetime.now(dt.timezone.utc) >= RUN_FROM, "RR1: прогон не раньше недели 51"
         assert sha(PREREG) in open(LEDGER, encoding="utf-8").read() and "RR1" in open(LEDGER, encoding="utf-8").read(), \
             "нет строки RR1 в trials_ledger с sha256 записи"

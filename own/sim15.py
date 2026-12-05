@@ -6,11 +6,16 @@
 - выход по времени — close последнего бара окна;
 - издержки: рыночный вход и выход по стопу/времени — тейкер+проскальзывание, цель — мейкер (лимитка).
 """
+import os
 import numpy as np
 from numba import njit
 
 COST_SIDE = 0.0007
 COST_MAKER = 0.0002
+# База комиссии выхода. Штаб 05.12: одна база — цена входа (как в панели); прогоны недели 51 — с OWN_EXIT_FEE_BASE=entry.
+# "" — как было до 05.12 (trade_R: от цены входа; ladder и SR1-b B2: от цены выхода); "entry" / "exit" — везде одинаково.
+EXIT_BASE = os.environ.get("OWN_EXIT_FEE_BASE", "")
+assert EXIT_BASE in ("", "entry", "exit"), "OWN_EXIT_FEE_BASE: entry или exit"
 
 
 @njit(cache=True)
@@ -48,7 +53,7 @@ def trade_R(d, entry, stop, exit_px, code, fund_sum=0.0, market_entry=True):
         return np.nan, np.nan, np.nan
     gross = d * (exit_px / entry - 1)
     c_in = COST_SIDE if market_entry else COST_MAKER
-    c_out = COST_MAKER if code == 1 else COST_SIDE
+    c_out = (COST_MAKER if code == 1 else COST_SIDE) * (exit_px / entry if EXIT_BASE == "exit" else 1.0)
     cost = c_in + c_out
     net = gross - cost - d * fund_sum
     return gross / risk, net / risk, cost / risk

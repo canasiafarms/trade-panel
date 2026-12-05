@@ -2,7 +2,7 @@
 
     python3 -m own.sr1 pre                       # счёт без исходов: согласие меток, доли режимов, сроки лимиток, сверка детектора
     SR1_SYNTH=<seed> python3 -m own.sr1 run all  # проверка кода: R движка не читается (синтетика), путь 15m перемешан
-    SR1_RUN=journal  python3 -m own.sr1 run all  # реальные исходы: неделя 51, после строки trials_ledger и счёта второго кода
+    OWN_EXIT_FEE_BASE=entry SR1_RUN=journal python3 -m own.sr1 run all  # реальные исходы: неделя 51, после строки trials_ledger и счёта второго кода
 
 Прочтения исполнителя до исходов (ответы штаба 05.12 05:56Z) — файл reports/strategies-2026-12-03/24-readings-week51.md.
 Коротко:
@@ -66,6 +66,7 @@ def guard():
     assert os.path.exists(PREREG), "запись SR1 не заморожена"
     if SYNTH is None:
         assert os.environ.get("SR1_RUN") == "journal", "исходы только с SR1_RUN=journal"
+        assert Z.EXIT_BASE == "entry", "неделя 51: OWN_EXIT_FEE_BASE=entry (штаб 05.12: база комиссии выхода — цена входа)"
         assert dt.datetime.now(dt.timezone.utc) >= RUN_FROM, "SR1: прогон не раньше недели 51"
         led = open(LEDGER, encoding="utf-8").read()
         assert sha(PREREG) in led and "SR1" in led, "нет строки SR1 в trials_ledger с sha256 записи"
@@ -310,11 +311,12 @@ def two_buckets(Y, j1, e1, d, L2, s0, tg, market1, n=HOLD):
     j2 = jf1 + int(hit[0]) if filled2 else None
     risk_full = abs(e1 - s0) + abs(L2 - s0)
     c_out = Z.COST_MAKER if code == 1 else Z.COST_SIDE
-    c1 = (Z.COST_SIDE if market1 else Z.COST_MAKER) * e1 + c_out * px
+    ob1 = e1 if Z.EXIT_BASE == "entry" else px            # база комиссии выхода (см. sim15.EXIT_BASE)
+    c1 = (Z.COST_SIDE if market1 else Z.COST_MAKER) * e1 + c_out * ob1
     pnl = d * (px - e1) - c1 - d * e1 * Y.fund(Y.t[jf1], Y.t[jx])
     gross = d * (px - e1)
     if filled2:
-        pnl += d * (px - L2) - Z.COST_MAKER * L2 - c_out * px - d * L2 * Y.fund(Y.t[j2], Y.t[jx])
+        pnl += d * (px - L2) - Z.COST_MAKER * L2 - c_out * (L2 if Z.EXIT_BASE == "entry" else px) - d * L2 * Y.fund(Y.t[j2], Y.t[jx])
         gross += d * (px - L2)
     return dict(R=pnl / risk_full, R_g=gross / risk_full, code=int(code), jx=int(jx), filled2=filled2,
                 noexit=int(code == 2 and Y.t[jx] >= DATA_END_MS))
