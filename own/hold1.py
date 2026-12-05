@@ -633,7 +633,8 @@ def verdict(h_, H, hb):
         w = "явный минус"
     else:
         w = "не знаем"
-    return dict(word=w, t=t_, est=a.get("est"), up95=up95, holm=hb)
+    w0 = "прошла" if ok else ("явный минус" if up95 is not None and up95 < 0 else "не знаем")
+    return dict(word=w, word_no_holm=w0, t=t_, est=a.get("est"), up95=up95, holm=hb)
 
 
 def ledger_ok():
@@ -741,6 +742,14 @@ def run():
             fin[k] = "не знаем (строки или прочтения расходятся)"
     res["verdicts_by_row"] = V
     res["verdicts"] = fin
+    # штаб 05.12 п. 3: строка без Holm (шапка записи «внутри записи Holm не считается») — печать; слово по строгой (с Holm)
+    fin0 = {}
+    for k in V["d_univ_A"]:
+        ws = {V[key][k].get("word_no_holm", V[key][k]["word"]) for key in V}
+        fin0[k] = ws.pop() if len(ws) == 1 else "не знаем (строки или прочтения расходятся)"
+    res["verdicts_no_holm_print"] = fin0
+    res["header"].append("Две строки слова (штаб 05.12 п. 3): «verdicts» — с Holm по двум сторонам (§3), по ней «прошло по "
+                         "записи»; «verdicts_no_holm_print» — без Holm (шапка записи), печать.")
     # ----- обязательная печать
     P = {}
     for side, nm in ((1, "long"), (-1, "short")):
