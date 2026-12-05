@@ -146,6 +146,9 @@ def p_one(t):
 
 
 # ---------------------------------------------------------------- база B
+TEXT_INFO = {}
+
+
 def base_B_rows(synth):
     cols = ["d_univ", "d_tradable", "dy_tb_L_s10_t30_h5d", "dy_tb_S_s10_t30_h5d"]
     D = K.load_daily(cols)
@@ -154,6 +157,15 @@ def base_B_rows(synth):
         rng = np.random.default_rng(int(synth) + 21)
         U["dy_tb_L_s10_t30_h5d"] = rng.normal(-0.05, 1.3, len(U))
         U["dy_tb_S_s10_t30_h5d"] = rng.normal(-0.05, 1.3, len(U))
+    if os.environ.get("REG2_TEXT") == "1":
+        # после сверки 05.12 (штаб, аудит п. 1–2): (1) голос дня D (известен к 00:00 D) — к строке панели D − 1 (вход
+        # 00:00 D), как в REG; ключ дня = D. (2) строки с обрезанным сроком исхода (h5d за концом данных 30.11.2026:
+        # строки 26–30.11) — вне главной строки (общее правило п. 1). Значения исходов для отбора не читаются.
+        cut = U.date >= pd.Timestamp("2026-11-26")
+        TEXT_INFO.update(truncated_rows=int(cut.sum()),
+                         truncated_rows_empty=int((cut & U.dy_tb_L_s10_t30_h5d.isna() & U.dy_tb_S_s10_t30_h5d.isna()).sum()))
+        U = U[~cut].copy()
+        U["date"] = U.date + pd.Timedelta(days=1)
     return U
 
 
@@ -337,6 +349,8 @@ def run(force_bg6=False):
     sig, pla = load_signals(synth)
     u7 = load_u7(sig, synth)
     res["n"] = dict(base_B_rows=int(len(U_B)), signals=int(len(sig)), placebo=int(len(pla)), u7=int(len(u7)))
+    res["text_row"] = dict(on=os.environ.get("REG2_TEXT") == "1", **TEXT_INFO,
+                           note="база B: голос дня D к строке D − 1 (по записи); строки 26–30.11.2026 с обрезанным сроком — вне строки")
     b0 = U_B.date.min()
     res["base_B_actual_start"] = dict(first_day=str(b0.date()), days_lost_in_P1=int((b0 - pd.Timestamp(K.P1[0])).days),
                                       note="d_age_d панели считается от первой строки панели (01.01.2021): вселенная базы B "
