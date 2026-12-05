@@ -90,9 +90,9 @@ def main():
     store.verify(out_p, OUT_COLS)
     if not a.no_download and day_ms >= int(pd.Timestamp(C.CLOSED_FROM, tz="UTC").value // 10**6):
         syms = ",".join(x.strip() for x in open(os.path.join(C.ROOT, "shadow_syms.txt")) if x.strip())
-        subprocess.run([sys.executable, "-m", "panel.download", "dklines15", "dklines", "funding", "--symbols", syms,
+        subprocess.run([sys.executable, "-m", "panel.download", "dklines15", "dklines", "funding", "metrics", "--symbols", syms,
                         "--workers", "16", "--start", C.CLOSED_FROM], check=True)
-        subprocess.run([sys.executable, "-m", "panel.build_raw", "klines15", "klines", "funding", "--vault"], check=True)
+        subprocess.run([sys.executable, "-m", "panel.build_raw", "klines15", "klines", "funding", "metrics", "--vault"], check=True)
         # метка фазы вперёд: закрытия BTC с 01.12 -> замороженный forward_v1.py (дозапись своего файла)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         fw = os.path.join(C.ROOT, "vault", "btc_fwd")
@@ -111,7 +111,7 @@ def main():
                          extra=json.dumps(dict(universe=ctx.universe().sym.tolist()), ensure_ascii=False)))
     n_sig = 0
     for r in registry.RULES:
-        if dstr < r["active_from"] or (dstr, r["rule_id"]) in done_ctx:
+        if dstr < registry.first_day(r) or (dstr, r["rule_id"]) in done_ctx:
             continue
         m = load_rule(r)
         s = m.signals(day_ms, ctx)

@@ -210,14 +210,21 @@ def main(out, dry=False):
     sec["без сделок с издержками > 0.15R"] = {k: fmt(v) for k, v in claims(p1[p1.cost_B0 <= 0.15]).items()}
     sec["средние ветки по единицам (P1, % депо при 1%)"] = {b: round(float(unit_daily(p1, f"pct_{b}").mean()), 4) for b in ("B0", "B1", "B2", "B3")}
     sec["d_univ первой строкой Серёге (P1, % депо при 0.5%)"] = {b: round(float(unit_daily(ev[(ev.d_univ == 1) & (ev.period == "P1")], f"pct05_{b}").mean()), 4) for b in ("B0", "B2")}
+    # разрезы по фазе и режиму BTC — отдельным файлом (штаб 05.12 11:40 BKK: запись BNC1 считает AP1 в режиме «тренд вниз»;
+    # этот файл веткам стратегий и математики не отправлять до слова штаба). Расчёт не менялся, только раскладка по файлам.
+    REG_KEYS = ("A7 ход BTC треть", "A7 режим D+4H", "фаза rt30", "спокойный BTC |24ч|<3% (P1)")
+    reg = {k: sec.pop(k) for k in REG_KEYS if k in sec}
     R["secondary"] = sec
     json.dump(R, open(os.path.join(out, "ap1_result.json"), "w"), ensure_ascii=False, indent=1, default=float)
+    json.dump(dict(note="AP1: разрезы по фазе rt30_prev и режиму/ходу BTC. Не отправлять веткам стратегий и математики "
+                        "до слова штаба (BNC1).", dry=dry, by_regime=reg),
+              open(os.path.join(out, "ap1_result_regime.json"), "w"), ensure_ascii=False, indent=1, default=float)
     L += [f"События: {len(ev)}; P1 u_main {len(main_)}.", "", "## Утверждения (u_main, P1)", ""]
     for k, v in verdict.items():
         L += [f"- **{k}**: разница {v['diff']:+.4f}% депо (риск 1%), t_main {v['t']:+.2f}, дней {v['days']}; Holm {'да' if v['holm_pass'] else 'нет'}; "
               f"знак P2 {'да' if v['sign_P2'] else 'нет'}, d_univ {'да' if v['sign_d_univ'] else 'нет'}; не-зоны {v['nonzone_pass']}; "
               f"**{'прошло' if v['passed'] else 'не прошло'}**"]
-    L += ["", "Контроли, вторичное и МРЭ — в ap1_result.json."]
+    L += ["", "Контроли, вторичное и МРЭ — в ap1_result.json. Разрезы по фазе и режиму BTC — отдельно, ap1_result_regime.json."]
     open(os.path.join(out, "ap1_report.md"), "w").write("\n".join(L) + "\n")
     print("\n".join(L))
 

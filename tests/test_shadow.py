@@ -14,3 +14,12 @@ def test_chain_append_and_tamper(tmp_path):
     open(p, "w").write(s)
     with pytest.raises(AssertionError):
         store.append(p, COLS, [dict(a=4, b=1)])
+
+
+def test_registry_first_day_after_freeze():
+    from shadow import registry as R
+    assert R.first_day(dict(frozen_utc="2026-12-07T15:00:00Z", active_from="2026-12-08")) == "2026-12-08"
+    assert R.first_day(dict(frozen_utc="2026-12-08T01:00:00Z", active_from="2026-12-08")) == "2026-12-09"
+    assert R.first_day(dict(frozen_utc="2026-12-07T23:59:00", active_from="2026-12-10")) == "2026-12-10"
+    for r in R.RULES:
+        assert r.get("frozen_utc"), r["rule_id"]
