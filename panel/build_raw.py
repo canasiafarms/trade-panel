@@ -115,10 +115,12 @@ def metrics(files):
 def one(args):
     ds, sym, src, dst = args
     sub = {"klines": "klines", "dklines": "dklines", "funding": "funding", "premium": "premium", "metrics": "metrics",
-           "klines15": "klines15"}[ds]
+           "klines15": "klines15", "dklines15": "dklines15"}[ds]
     files = sorted(glob.glob(os.path.join(src, sub, sym, "*.zip")))
     if ds == "klines" and src == C.VAULT:   # в сейфе дневные свечи текущего месяца + месячные
         files += sorted(glob.glob(os.path.join(src, "dklines", sym, "*.zip")))
+    if ds == "klines15" and src == C.VAULT:
+        files += sorted(glob.glob(os.path.join(src, "dklines15", sym, "*.zip")))
     f = {"klines": klines, "klines15": klines, "premium": lambda x: klines(x, prem=True), "funding": funding, "metrics": metrics}[ds]
     df = f(files)
     if df is None or not len(df):
@@ -134,8 +136,8 @@ def run(datasets, vault=False, workers=4):
     src = C.VAULT if vault else C.RAW
     dst = os.path.join(C.PARQ, "_vault") if vault else C.PARQ
     for ds in datasets:
-        d = os.path.join(src, ds)
-        syms = sorted(os.listdir(d)) if os.path.isdir(d) else []
+        dirs = [os.path.join(src, ds)] + ([os.path.join(src, "d" + ds)] if vault and ds in ("klines", "klines15") else [])
+        syms = sorted({x for d in dirs if os.path.isdir(d) for x in os.listdir(d)})
         with ProcessPoolExecutor(workers) as ex:
             res = list(ex.map(one, [(ds, s, src, dst) for s in syms], chunksize=4))
         print(f"[{ds}] монет {len(res)}, строк {sum(r[1] for r in res):,}", flush=True)

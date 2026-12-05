@@ -26,6 +26,7 @@ DATASETS = {
     "metrics": ("data/futures/um/daily/metrics/{s}/", r"-metrics-(\d{4}-\d{2}-\d{2})\.zip$"),
     "dklines": ("data/futures/um/daily/klines/{s}/1h/", r"-1h-(\d{4}-\d{2}-\d{2})\.zip$"),
     "klines15": ("data/futures/um/monthly/klines/{s}/15m/", r"-15m-(\d{4}-\d{2})\.zip$"),
+    "dklines15": ("data/futures/um/daily/klines/{s}/15m/", r"-15m-(\d{4}-\d{2}-\d{2})\.zip$"),
 }
 
 
@@ -112,7 +113,7 @@ def plan(dataset, sym, start=C.START):
             continue
         # месячные файлы за месяц, где начинается закрытый период, целиком в сейф (CLOSED_FROM = 1-е число)
         dest, closed = _dest(dataset, sym, os.path.basename(k), period)
-        if dataset == "dklines" and period < C.CLOSED_FROM:
+        if dataset in ("dklines", "dklines15") and period < C.CLOSED_FROM:
             continue   # дневные свечи нужны только там, где ещё нет месячного файла (закрытый период)
         if not os.path.exists(dest):
             jobs.append((C.BASE + "/" + k, dest))
