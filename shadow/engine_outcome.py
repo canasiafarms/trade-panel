@@ -83,7 +83,7 @@ def _write(o, path, ds, reg, h):
 def due_days(now=None):
     now = now or pd.Timestamp.now(tz="UTC")
     last = now.normalize() - pd.Timedelta(days=HOLD_D + 2)
-    return [d.strftime("%Y-%m-%d") for d in pd.date_range(FIRST, last, freq="D", tz="UTC")
+    return [d.strftime("%Y-%m-%d") for d in pd.date_range(pd.Timestamp(FIRST, tz="UTC"), last, freq="D")
             if not os.path.exists(os.path.join(OUT, d.strftime("%Y-%m-%d") + ".parquet"))
             and os.path.exists(os.path.join(E.OUT, d.strftime("%Y-%m-%d") + ".parquet"))]
 
