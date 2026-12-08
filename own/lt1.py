@@ -559,6 +559,12 @@ def run_pass1(e, outcomes):
     x = e.drop(columns=["i2"]).merge(G, on="uid", how="left")
     x["vote"] = x.vote.fillna(0).astype(int)
     x.loc[x.reason.isna() & (x.vote == 0), "reason"] = "нет 5m монеты"
+    ints = ["k0", "ic", "jr0", "cref", "n_reset", "s1", "s2", "kf", "pierce", "bos2", "away", "s3", "s4b", "n_bos_reset",
+            "s2_restart", "ic_first", "swept", "lim_fill", "h1_fill"]
+    ints += [f"{p}_{nm}" for p in ("st", "e", "wid") for nm in ("E1", "E2", "E3", "K4b", "E2r")]
+    for col in ints:
+        if col in x:
+            x[col] = x[col].fillna(-1).astype(np.int64)
     return x
 
 
