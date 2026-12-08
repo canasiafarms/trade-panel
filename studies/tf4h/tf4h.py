@@ -258,6 +258,21 @@ def fourh_end_arrays(P, B):
 # ---------------------------------------------------------------- исходы
 def run_fixed(P, e15, en, side, stop, tgt):
     hz = np.full(len(e15), HZ15, np.int64)
+    # пропуск 15m-свечей без данных сразу после t4 (сбой биржи): путь начинается с первой свечи с данными,
+    # конец срока по времени тот же (сверка со вторым кодом 08.12: 8 событий P1 получали −7)
+    e15 = e15.astype(np.int64).copy()
+    o = P["o"]; nv = P["n_valid"]
+    for j in range(len(e15)):
+        e = e15[j]
+        if e < 0:
+            continue
+        e0 = e
+        while e < nv and e < e0 + HZ15 and np.isnan(o[e]):
+            e += 1
+        e15[j] = e; hz[j] = HZ15 - (e - e0)
+    # §4.2: цель засчитана, только если цена строго за ней; без допуска high == цель из-за округления
+    # float засчитывалось (сверка 08.12: 4 сделки)
+    tgt = tgt.astype(float) * (1.0 + side.astype(np.int64) * 1e-9)
     R, G, CS, cd, tx, mf, ma = nb.tb_custom_px(P["o"], P["h"], P["l"], P["c"], P["fcum"], P["n_valid"], P["delisted"],
                                               e15.astype(np.int64), en.astype(float), side.astype(np.int64),
                                               stop.astype(float), tgt.astype(float), hz,
@@ -323,7 +338,10 @@ def outcomes(geo, parq=C.DURABLE, seeds=range(1, 8), n_draw=3, log=print):
         r["mfe_R"], r["mae_R"] = mf, ma
         r["Rt_net"], r["Rt_gross"], r["Rt_cost"], r["exit_code_t"] = Rt, Gt, CSt, cdt
         r["exit_close_t"] = np.where(txt >= 0, P["ts"][np.maximum(txt, 0)] + M15, np.nan)
-        r["fits"] = ~np.isin(cd, (-9, -8, -7))
+        # §3: сделка, срок которой (120 ч от t4) не помещается до закрытого периода, не идёт (−9) независимо
+        # от исхода (сверка со вторым кодом 08.12: раньше брались ранние выходы у конца данных, 519 сделок P2)
+        hz_ok = g.t4.to_numpy(np.int64) + HZ15 * M15 <= CLOSED
+        r["fits"] = ~np.isin(cd, (-9, -8, -7)) & hz_ok
         rows.append(r)
         # случайный вход
         cand_t4, cand_i = random_candidates(B, P)
