@@ -4,7 +4,7 @@ sha256 bfb4f6a9…, журнал PR-20261208-48283888; ревью 27r-fable-revi
     python3 own/lt1.py pre                        # шаги до исходов (§8): цепочка, входы, стопы, пулы — без R
     python3 own/lt1.py test_m0                    # ведение M0 против paper/sim.py на 20 путях
     LT1_RUN=journal python3 own/lt1.py run        # исходы: ночью по BKK, из замороженного коммита
-    LT1_SYNTH=1 python3 own/lt1.py run            # синтетика: 5m-путь перемешан внутри суток
+    LT1_SYNTH=1|2 python3 own/lt1.py run          # синтетика: 1 — как AP1b (с гэпами), 2 — без гэпов (§10а)
 
 Шорт считается как лонг на «перевёрнутых» ценах x' = −x (h' = −l, l' = −h): пивоты, поглощение и молот зеркалятся сами.
 
@@ -33,11 +33,11 @@ from scipy import stats
 from panel.factory import nw_t                    # noqa: E402
 import ap1b_data as DATA                          # noqa: E402
 
-REC = "/mnt/project-files/reports/strategies-2026-12-03/27-prereg-LT1-v1.0.md"
-REC_SHA = "bfb4f6a9fb8749f9833751c8a7bd4252ddc8cc3f039252d208b57d4297af55e9"
+REC = "/mnt/project-files/reports/strategies-2026-12-03/27-prereg-LT1-v1.1.md"
+REC_SHA = "d1a99aa68100cb081cd7a499f29c93a77ce3343c85e6e46b7db8b3d5dcde9068"
 EV = DATA.EV
 EV_SHA = "b1269b1ddde52eea68c60c1d91bf9ab26cd2dfdba5b6c09a9ecb532c0a8c0860"
-PRJ = "/mnt/project-files/data/panel/ledger/prereg/PR-20261208-48283888.json"
+PRJ = "/mnt/project-files/data/panel/ledger/prereg/PR-20261208-4058a956.json"
 FUND = "/mnt/project-files/data/panel/funding"
 OUT = os.environ.get("LT1_OUT", "/home/user/out_local/lt1")
 M5, M15, H, D = 300_000, 900_000, 3_600_000, 86_400_000
@@ -50,7 +50,7 @@ LB = 96
 F_MKT, F_LIM, PEN, BE_OFF = 0.0007, 0.0002, 0.0002, 0.001
 P1_END = 1704067200000
 NDRAW, NSEED, SEED0 = 5, 7, 20261208
-SYNTH = bool(os.environ.get("LT1_SYNTH"))
+SYNTH = os.environ.get("LT1_SYNTH", "")       # "1" — как AP1b (с гэпами), "2" — без гэпов (§10а)
 LAG = 8
 PROCS = int(os.environ.get("LT1_PROCS", 4))
 
@@ -79,9 +79,11 @@ def path5(sym):
     ts = np.arange(k.ts.iloc[0], k.ts.iloc[-1] + M5, M5, dtype=np.int64)
     g = k.set_index("ts").reindex(ts)
     o, h, l, c, v = (g[x].to_numpy(float) for x in ("o", "h", "l", "c", "v"))
-    if SYNTH:
+    if SYNTH == "1":
         from ap1b import shuffle
         o, h, l, c = shuffle(sym, ts, o, h, l, c)
+    elif SYNTH == "2":
+        o, h, l, c = shuffle_nogap(sym, ts, o, h, l, c)
     fp = os.path.join(FUND, f"{sym}.parquet")
     if os.path.exists(fp):
         f = pd.read_parquet(fp).sort_values("ts")
@@ -94,6 +96,32 @@ def path5(sym):
     al15 = ((ts + M5) % M15 == 0)
     atr15 = atr15_of(ts, h, l, c)
     return dict(ts=ts, o=o, h=h, l=l, c=c, v=v, med=med, fcum=fcum, al15=al15, atr15=atr15)
+
+
+def shuffle_nogap(sym, ts, o, h, l, c):
+    """§10а: тела баров log(c/o) с тенями переставлены внутри суток; открытие = прошлое закрытие (гэпов нет)."""
+    import zlib
+    rng = np.random.default_rng(zlib.crc32(sym.encode()) + 7)
+    ok = np.isfinite(c) & np.isfinite(o)
+    body = np.log(c / o)
+    top, bot = np.maximum(o, c), np.minimum(o, c)
+    uw, lw = np.log(h / top), np.log(bot / l)
+    idx = np.flatnonzero(ok)
+    day = ts[idx] // D
+    perm = idx.copy()
+    for dd in np.unique(day):
+        q = np.flatnonzero(day == dd)
+        perm[q] = idx[q][rng.permutation(len(q))]
+    src = np.arange(len(c)); src[idx] = perm
+    no, nh, nl, nc = (np.full(len(c), np.nan) for _ in range(4))
+    prev = c[idx[0]] / np.exp(body[idx[0]])
+    for i in idx:
+        j = src[i]
+        oo = prev; cc = oo * np.exp(body[j])
+        no[i], nc[i] = oo, cc
+        nh[i] = max(oo, cc) * np.exp(uw[j]); nl[i] = min(oo, cc) / np.exp(lw[j])
+        prev = cc
+    return no, nh, nl, nc
 
 
 def agg(ts, h, l, c, step):
@@ -318,7 +346,7 @@ def chain(o, h, l, c, v, ph, pl, lh, k1, ham, eng, k0, n, restart):
 # ---------------------------------------------------------------- ведение (§5), numba
 @numba.njit(cache=True)
 def simulate(o, h, l, c, fcum, al15, trail, btc, side, e, en, st, fee_in, mode, hold_end, Lr, n):
-    """mode: 0 M0, 1 M-LV 5m, 2 M-LV 15m, 3 M-NR 5m, 4 M-NR 15m, 5 M-H50, 6 M-BTC 100%, 7 M-BTC 50%.
+    """Код 4 — стоп гэпом (открытие за стопом). mode: 0 M0, 1 M-LV 5m, 2 M-LV 15m, 3 M-NR 5m, 4 M-NR 15m, 5 M-H50, 6 M-BTC 100%, 7 M-BTC 50%.
     Возврат float64[8]: 0 R, 1 издержки в R, 2 код (1 стоп, 2 срок, 3 правило, 9 нет данных), 3 бар выхода,
     4 макс. R по максимумам, 5 сработало правило, 6 funding в R, 7 R с потолком +3R."""
     res = np.zeros(8)
@@ -347,7 +375,7 @@ def simulate(o, h, l, c, fcum, al15, trail, btc, side, e, en, st, fee_in, mode, 
             px = min(stop, o[i]) if (i > e and np.isfinite(o[i])) else stop
             pnl += pos * (px - en) / a; fees += pos * F_MKT
             fund += pos * side * (fcum[i + 1] - fcum[e]); pos = 0.0
-            code = 1.0; xb = i
+            code = 4.0 if px < stop else 1.0; xb = i
             break
         if (not tpd) and i > e and (h[i] >= tp + PEN * abs(tp) or o[i] >= tp):      # limit_hit бумаги
             q = min(pos, frac1)
@@ -622,6 +650,7 @@ def pass2(args):
     n = len(P["ts"])
     out = np.full(len(jobs), np.nan)
     cost = np.full(len(jobs), np.nan)
+    code = np.full(len(jobs), np.nan)
     for sd in (1, -1):
         m = np.flatnonzero(jobs.side.to_numpy() == sd)
         if not len(m):
@@ -633,8 +662,8 @@ def pass2(args):
             e = nxt(S.o, s, n)
             en = S.o[e]
             q = simulate(S.o, S.h, S.l, S.c, P["fcum"], P["al15"], S.trail, empty, float(sd), e, en, en - ww * abs(en), F_MKT, 0, n, np.nan, n)
-            out[t], cost[t] = q[0], q[1]
-    return jobs.assign(R=out, cost=cost)
+            out[t], cost[t], code[t] = q[0], q[1], q[2]
+    return jobs.assign(R=out, cost=cost, code=code)
 
 
 # ---------------------------------------------------------------- статистика
@@ -660,6 +689,25 @@ def stat_month(df, col):
         return dict(months=int(len(m)))
     t = float(m.mean() / (m.std(ddof=1) / np.sqrt(len(m))))
     return dict(months=int(len(m)), est=float(m.mean()), t=t, p=float(stats.t.sf(t, len(m) - 1)))
+
+
+def d1(g, ce, cl, low=False):
+    """H-LT1-1 v1.1: z = E2 − f·Лимитка на касание, f = сделок E2 / сделок лимитки в выборке; порог 0.05·(сделок E2/касаний).
+    Для строки «без издержек > 0.15R» такие сделки исключаются (касание с исключённой сделкой выпадает)."""
+    g = g.copy()
+    if low:
+        g = g[np.isfinite(g[ce]) & np.isfinite(g[cl])]
+        ne, nl = int(((g.st_E2 == 1)).sum()), int((g.lim_fill >= 0).sum())
+    else:
+        ne, nl = int((g.st_E2 == 1).sum()), int((g.lim_fill >= 0).sum())
+    if ne == 0 or nl == 0:
+        return dict(n=int(len(g)))
+    f = ne / nl
+    g["_z"] = g[ce].fillna(0.0) - f * g[cl].fillna(0.0)
+    r = stat(g, "_z")
+    r.update(f=f, n_e2=ne, n_lim=nl, threshold=0.05 * ne / len(g),
+             per_trade_e2=float(g.loc[g.st_E2 == 1, ce].mean()), per_trade_lim=float(g.loc[g.lim_fill >= 0, cl].mean()))
+    return r
 
 
 def top3(df, col):
@@ -730,18 +778,22 @@ def run():
     with ProcessPoolExecutor(PROCS) as ex:
         CJ = pd.concat(list(ex.map(pass2, [(s, g.reset_index(drop=True)) for s, g in J.groupby("sym")])), ignore_index=True)
     v = x[x.vote == 1].copy()
-    tag = "_synth" if SYNTH else ""
+    tag = f"_synth{SYNTH}" if SYNTH else ""
     os.makedirs(OUT, exist_ok=True)
     v.to_parquet(os.path.join(OUT, f"lt1_trades{tag}.parquet"), index=False)
     CJ.to_parquet(os.path.join(OUT, f"lt1_controls{tag}.parquet"), index=False)
     z = lambda col: v[col].fillna(0.0) if col in v else pd.Series(0.0, index=v.index)
     has2 = v.st_E2 == 1
     cap = lambda s: np.minimum(s, 3.0)
-    v["D1"] = z("R_E2_m0") - z("R_lim")
-    v["D1_cap"] = cap(z("R_E2_m0")) - cap(z("R_lim"))
+    v["D1t"] = z("R_E2_m0") - z("R_lim")                      # прежний D1 на касание — печать
+    v["D1t_72"] = z("R_E2_m0_72") - z("R_lim_72")
     hi1 = (z("cost_E2_m0") > 0.15) | (z("cost_lim") > 0.15)
-    v["D1_low"] = np.where(hi1, np.nan, v.D1)
-    v["D1_72"] = z("R_E2_m0_72") - z("R_lim_72")
+    v["_e2"], v["_lm"] = z("R_E2_m0"), z("R_lim")
+    v["_e2c"], v["_lmc"] = cap(z("R_E2_m0")), cap(z("R_lim"))
+    v["_e2l"] = np.where(z("cost_E2_m0") > 0.15, np.nan, z("R_E2_m0"))
+    v["_lml"] = np.where(z("cost_lim") > 0.15, np.nan, z("R_lim"))
+    v["_n2"] = (v.st_E2 == 1).astype(float)
+    v["_nl"] = (v.lim_fill >= 0).astype(float)
     v["D3"] = np.where(has2, v.get("R_E2_m1", np.nan) - v.get("R_E2_m0", np.nan), np.nan)
     v["D3_cap"] = np.where(has2, cap(v.get("R_E2_m1", np.nan)) - cap(v.get("R_E2_m0", np.nan)), np.nan)
     v["D3_low"] = np.where(has2 & (z("cost_E2_m0") <= 0.15) & (z("cost_E2_m1") <= 0.15), v.D3, np.nan)
@@ -763,7 +815,8 @@ def run():
     HR = {}
     for nm, m in rows.items():
         g = v[m]
-        R = dict(D1=stat(g, "D1"), D1_cap=stat(g, "D1_cap"), D1_low=stat(g, "D1_low"), D1_72=stat(g, "D1_72"),
+        R = dict(D1=d1(g, "_e2", "_lm"), D1_cap=d1(g, "_e2c", "_lmc"), D1_low=d1(g, "_e2l", "_lml", low=True),
+                 D1_per_touch=stat(g, "D1t"), D1_per_touch_72=stat(g, "D1t_72"),
                  D3=stat(g, "D3"), D3_cap=stat(g, "D3_cap"), D3_low=stat(g, "D3_low"),
                  D2=[stat(g, f"D2_{k}") for k in range(NSEED)], D2_month=[stat_month(g, f"D2_{k}") for k in range(NSEED)],
                  D2_cap=[stat(g, f"D2cap_{k}") for k in range(NSEED)], D2_low=[stat(g, f"D2low_{k}") for k in range(NSEED)])
@@ -778,6 +831,10 @@ def run():
             R["funding_R_per_trade_E2"] = float(e2.fund_E2_m0.mean())
             R["cost_gt015_share_E2"] = float((e2.cost_E2_m0 > 0.15).mean())
             R["lv_cut_tails"] = int(((e2.fired_E2_m1 == 1) & (e2.R_E2_m0 >= 3)).sum())
+            R["gap_stop_share_E2"] = float((e2.code_E2_m0 == 4).mean())
+            kk = CJ[(CJ.kind == "K") & CJ.owner.isin(e2.uid)]
+            R["gap_stop_share_K"] = float((kk.code == 4).mean()) if len(kk) else None
+            R["gap_stop_share_lim"] = float((g.loc[g.lim_fill >= 0, "code_lim"] == 4).mean())
             cls = (e2.kf & 1 > 0).astype(int) + (e2.kf & 2 > 0).astype(int) + (e2.kf & 4 > 0).astype(int)
             R["class_A_E2"] = stat(e2[cls >= 2], "R_E2_m0")
             R["class_B_E2_one_flag"] = stat(e2[cls == 1], "R_E2_m0")
@@ -794,7 +851,7 @@ def run():
                            out=stat(e2[((e2.t2 % D) / H < 2) | ((e2.t2 % D) / H >= 14)], "R_E2_m0")),
         pierce_HL={int(s_): stat(e2[e2.pierce == s_], "R_E2_m0") for s_ in (0, 1)},
         widened={int(s_): stat(e2[e2.wid_E2 == s_], "R_E2_m0") for s_ in (0, 1)})
-    res = dict(record=REC, record_sha256=REC_SHA, ledger="PR-20261208-48283888", head=head, synthetic=SYNTH, started_utc=t0,
+    res = dict(record=REC, record_sha256=REC_SHA, ledger="PR-20261208-4058a956", head=head, synthetic=SYNTH, started_utc=t0,
                events_vote=int(len(v)), rows=HR)
     # слова
     m, p2, du = HR["u_main_P1"], HR["u_main_P2"], HR["d_univ_P1"]
@@ -802,7 +859,7 @@ def run():
     lo = lambda d: min(d.get("est", -9), d.get("est_daily", -9))     # порог — по строгому из двух средних
     ne2, nd = int(len(e2)), int(e2.day.nunique())
     low = not (ne2 >= 500 and nd >= 150)
-    c1 = (lo(m["D1"]) >= 0.05 and (m["D1"].get("t") or -9) > 3, pos(p2["D1"]) and pos(du["D1"]),
+    c1 = (lo(m["D1"]) >= m["D1"].get("threshold", 9) and (m["D1"].get("t") or -9) > 3, pos(p2["D1"]) and pos(du["D1"]),
           pos(m["D1_cap"]) and pos(m["D1_low"]))
     c2 = (all(lo(d) >= 0.05 and (d.get("t") or -9) > 3 for d in m["D2"]) and
           all((d.get("t") or -9) > 3 for d in m["D2_month"]),
@@ -810,11 +867,15 @@ def run():
           all(pos(d) for d in m["D2_cap"]) and all(pos(d) for d in m["D2_low"]))
     c3 = (lo(m["D3"]) >= 0.05 and (m["D3"].get("t") or -9) > 3, pos(p2["D3"]) and pos(du["D3"]),
           pos(m["D3_cap"]) and pos(m["D3_low"]))
-    w = lambda c: "не знаем (мало данных)" if low else ("прошло по записи" if all(c) else "не прошло")
+    e2b, e2b2 = m["books"]["R_E2_m0"]["per_trade"], p2["books"]["R_E2_m0"]["per_trade"]
+    minus = (e2b.get("est") or -9) <= 0
+    w = lambda c: "не знаем (мало данных)" if low else (("прошло по записи" + (" — лучшая из минусовых (правилом входа не становится)" if minus else ""))
+                                                        if all(c) else "не прошло")
     words = {"H-LT1-1": w(c1), "H-LT1-2": w(c2), "H-LT1-3": w(c3)}
     res["conditions"] = {"H-LT1-1": list(c1), "H-LT1-2": list(c2), "H-LT1-3": list(c3), "low_data": low, "e2_trades": ne2, "e2_days": nd}
     res["words"] = words
-    res["level1"] = dict(D1=bool((m["D1"].get("t") or -9) > 2 and (p2["D1"].get("t") or -9) > 2 and words["H-LT1-2"] == "прошло по записи"))
+    res["level1"] = bool((e2b.get("t") or -9) > 2 and (e2b2.get("t") or -9) > 2 and words["H-LT1-2"].startswith("прошло по записи"))
+    res["E2_book_per_trade"] = dict(u_main_P1=e2b, u_main_P2=e2b2)
     ps = sorted([(m["D1"].get("p") or 1), max((d.get("p") or 1) for d in m["D2"]), (m["D3"].get("p") or 1)])
     res["holm_p_sorted"] = ps
     res["finished_utc"] = dt.datetime.now(dt.timezone.utc).isoformat()
