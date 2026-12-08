@@ -33,11 +33,11 @@ from scipy import stats
 from panel.factory import nw_t                    # noqa: E402
 import ap1b_data as DATA                          # noqa: E402
 
-REC = "/mnt/project-files/reports/strategies-2026-12-03/27-prereg-LT1-v1.1.md"
-REC_SHA = "d1a99aa68100cb081cd7a499f29c93a77ce3343c85e6e46b7db8b3d5dcde9068"
+REC = "/mnt/project-files/reports/strategies-2026-12-03/27-prereg-LT1-v1.2.md"
+REC_SHA = "1efb9b19d1f0031782e9aab72665030fc3d37f663b13e77b4e5cfdae41749757"
 EV = DATA.EV
 EV_SHA = "b1269b1ddde52eea68c60c1d91bf9ab26cd2dfdba5b6c09a9ecb532c0a8c0860"
-PRJ = "/mnt/project-files/data/panel/ledger/prereg/PR-20261208-4058a956.json"
+PRJ = "/mnt/project-files/data/panel/ledger/prereg/PR-20261208-03cddd77.json"
 FUND = "/mnt/project-files/data/panel/funding"
 OUT = os.environ.get("LT1_OUT", "/home/user/out_local/lt1")
 M5, M15, H, D = 300_000, 900_000, 3_600_000, 86_400_000
@@ -229,10 +229,16 @@ class Side:
 
 # ---------------------------------------------------------------- цепочка входа (§3), numba
 @numba.njit(cache=True)
-def _ref(ph, lh, h, jr, i):
-    """Опора слома: последний нисходящий свинг-хай с пивотом < jr в 96 барах до jr, подтверждённый к i; иначе последний свинг-хай."""
+def _ref(ph, lh, h, jr, i, oldref):
+    """Опора слома v1.2: последний свинг-хай с пивотом < jr в 96 барах до jr, подтверждённый к i; тип 1 — lh, 2 — sh (признак).
+    oldref (печать, правило v1.1): последний нисходящий хай в 96 барах, иначе последний свинг-хай без ограничения."""
     top = min(jr - 1, i - 2)
     lo = max(jr - LB, 0)
+    if not oldref:
+        for j in range(top, lo - 1, -1):
+            if ph[j]:
+                return h[j], (1 if lh[j] else 2)
+        return np.nan, 0
     for j in range(top, lo - 1, -1):
         if lh[j]:
             return h[j], 1
@@ -243,7 +249,7 @@ def _ref(ph, lh, h, jr, i):
 
 
 @numba.njit(cache=True)
-def chain(o, h, l, c, v, ph, pl, lh, k1, ham, eng, k0, n, restart):
+def chain(o, h, l, c, v, ph, pl, lh, k1, ham, eng, k0, n, restart, oldref):
     """Возвращает массив float64[32] (−1 — нет):
     0 ic, 1 C, 2 Lr при сломе, 3 jr0, 4 cref, 5 сбросов слома, 6 s1, 7 Lr у E1, 8 s2, 9 флаги K (1 K1, 2 K2, 4 K3), 10 прокол HL,
     11 H1 у E2, 12 HL у E2, 13 бар BOS цепочки E2, 14 ушла без нас, 15 s3, 16 Lr стопа E3, 17 s4b, 18 Lr стопа K4b,
@@ -259,7 +265,7 @@ def chain(o, h, l, c, v, ph, pl, lh, k1, ham, eng, k0, n, restart):
     bos_on = False; bos_b = -1; H1b = np.nan; HLb = np.nan
     e1 = False; e2done = False; e3 = False; e4 = False
     t3a = np.full(3, -1); t4a = np.full(3, -1)
-    minlow_c = np.inf
+    minlow_c = np.inf; jmin_c = -1
     min_win = np.inf
     for i in range(k0, lastbar + 1):
         if not np.isfinite(c[i]):
@@ -274,7 +280,7 @@ def chain(o, h, l, c, v, ph, pl, lh, k1, ham, eng, k0, n, restart):
                 dl = min(resetbar + WIN - 1, k0 + SIGMAX)
             if i > dl:
                 break
-            lvl, typ = _ref(ph, lh, h, jr, i)
+            lvl, typ = _ref(ph, lh, h, jr, i, oldref)
             if typ > 0 and c[i] > lvl:
                 choch = True; ic = i; C = lvl; jr0 = jr
                 if out[23] < 0:
@@ -282,16 +288,20 @@ def chain(o, h, l, c, v, ph, pl, lh, k1, ham, eng, k0, n, restart):
                 out[0] = ic; out[1] = C; out[2] = Lr; out[3] = jr0; out[4] = typ
                 H1 = -np.inf; jH1 = -1; lowconf = False; bos_on = False
                 t3a[:] = -1; t4a[:] = -1
-                minlow_c = np.inf
+                minlow_c = np.inf; jmin_c = -1
             continue
         # --- после слома
         if c[i] < Lr:
             choch = False; out[5] += 1; resetbar = i
-            Lr = l[i]; jr = i
+            # v1.2: новый L_r — минимум от k0 до бара сброса с проколами тенью после слома
+            if minlow_c < l[i]:
+                Lr = minlow_c; jr = jmin_c
+            else:
+                Lr = l[i]; jr = i
             bos_on = False
             continue
         if l[i] < minlow_c:
-            minlow_c = l[i]
+            minlow_c = l[i]; jmin_c = i
         mid = (Lr + C) / 2.0
         upper = (h[i] > l[i]) and (c[i] - l[i] >= 0.5 * (h[i] - l[i]))
         kf = (1 if k1[i] else 0) + (2 if eng[i] else 0) + (4 if ham[i] else 0)
@@ -491,16 +501,17 @@ def side_run(P, S, sd, g, btc, outcomes):
         k0 = int(sub[np.argmax(hit)])
         if k0 + VOTE_N >= n:
             row["reason"] = "срок за данными"; rows.append(row); continue
-        ch = chain(S.o, S.h, S.l, S.c, S.v, S.ph, S.pl, S.lh, S.k1, S.ham, S.eng, k0, n, False)
-        chr_ = chain(S.o, S.h, S.l, S.c, S.v, S.ph, S.pl, S.lh, S.k1, S.ham, S.eng, k0, n, True)
+        ch = chain(S.o, S.h, S.l, S.c, S.v, S.ph, S.pl, S.lh, S.k1, S.ham, S.eng, k0, n, False, False)
+        chr_ = chain(S.o, S.h, S.l, S.c, S.v, S.ph, S.pl, S.lh, S.k1, S.ham, S.eng, k0, n, True, False)
+        cho = chain(S.o, S.h, S.l, S.c, S.v, S.ph, S.pl, S.lh, S.k1, S.ham, S.eng, k0, n, False, True)
         row.update(vote=1, k0=k0, ic=int(ch[0]), C=ch[1], Lr=ch[2], jr0=int(ch[3]), cref=int(ch[4]), n_reset=int(ch[5]),
-                   s1=int(ch[6]), s2=int(ch[8]), kf=int(ch[9]), pierce=int(ch[10]), H1=ch[11], HL=ch[12], bos2=int(ch[13]),
+                   s1=int(ch[6]), s2=int(ch[8]), s2_oldref=int(cho[8]), ic_oldref=int(cho[23]), kf=int(ch[9]), pierce=int(ch[10]), H1=ch[11], HL=ch[12], bos2=int(ch[13]),
                    away=int(ch[14]), s3=int(ch[15]), s4b=int(ch[17]), n_bos_reset=int(ch[20]), s2_restart=int(chr_[8]),
                    ic_first=int(ch[23]), C_first=ch[24], Lr_first=ch[25], A=A, L5=L,
                    swept=swept_flag(S, int(r.t1), ch[26]) if ch[23] >= 0 else -1,
                    kpos=(S.l[int(ch[8])] - ch[12]) / (ch[11] - ch[12]) if ch[8] >= 0 and ch[11] > ch[12] else np.nan)
         lv = {"E1": (ch[6], ch[7], F_MKT), "E2": (ch[8], ch[19], F_MKT), "E3": (ch[15], ch[16], F_MKT),
-              "K4b": (ch[17], ch[18], F_MKT), "E2r": (chr_[8], chr_[19], F_MKT)}
+              "K4b": (ch[17], ch[18], F_MKT), "E2r": (chr_[8], chr_[19], F_MKT), "E2o": (cho[8], cho[19], F_MKT)}
         for nm, (s, Lr, fee) in lv.items():
             s = int(s)
             if s < 0:
@@ -589,9 +600,9 @@ def run_pass1(e, outcomes):
     x = e.drop(columns=["i2"]).merge(G, on="uid", how="left")
     x["vote"] = x.vote.fillna(0).astype(int)
     x.loc[x.reason.isna() & (x.vote == 0), "reason"] = "нет 5m монеты"
-    ints = ["k0", "ic", "jr0", "cref", "n_reset", "s1", "s2", "kf", "pierce", "bos2", "away", "s3", "s4b", "n_bos_reset",
+    ints = ["k0", "ic", "jr0", "cref", "n_reset", "s1", "s2", "s2_oldref", "ic_oldref", "kf", "pierce", "bos2", "away", "s3", "s4b", "n_bos_reset",
             "s2_restart", "ic_first", "swept", "lim_fill", "h1_fill"]
-    ints += [f"{p}_{nm}" for p in ("st", "e", "wid") for nm in ("E1", "E2", "E3", "K4b", "E2r")]
+    ints += [f"{p}_{nm}" for p in ("st", "e", "wid") for nm in ("E1", "E2", "E3", "K4b", "E2r", "E2o")]
     for col in ints:
         if col in x:
             x[col] = x[col].fillna(-1).astype(np.int64)
@@ -737,7 +748,8 @@ def pre():
                  choch_ref=g[g.ic_first >= 0].cref.value_counts().to_dict(),
                  bos_e1=int((g.s1 >= 0).sum()), bos_resets_share=float((g.n_bos_reset > 0).mean()),
                  e2_signals=int((g.s2 >= 0).sum()), went_away=int((g.away == 1).sum()),
-                 e3=int((g.s3 >= 0).sum()), k4b=int((g.s4b >= 0).sum()), e2_restart=int((g.s2_restart >= 0).sum()),
+                 e3=int((g.s3 >= 0).sum()), k4b=int((g.s4b >= 0).sum()), e2_restart=int((g.s2_restart >= 0).sum()), e2_oldref=int((g.s2_oldref >= 0).sum()),
+                 choch_oldref_in_window=float((g.ic_oldref >= 0).mean()),
                  swept=g[g.ic_first >= 0].swept.value_counts().to_dict(),
                  C_minus_Lr_atr=q(((g.C_first - g.Lr_first) / g.A)[g.ic_first >= 0]),
                  Lr_below_L_atr=q(((g.L5 - g.Lr_first) / g.A)[g.ic_first >= 0]),
@@ -853,7 +865,7 @@ def run():
                            out=stat(e2[((e2.t2 % D) / H < 2) | ((e2.t2 % D) / H >= 14)], "R_E2_m0")),
         pierce_HL={int(s_): stat(e2[e2.pierce == s_], "R_E2_m0") for s_ in (0, 1)},
         widened={int(s_): stat(e2[e2.wid_E2 == s_], "R_E2_m0") for s_ in (0, 1)})
-    res = dict(record=REC, record_sha256=REC_SHA, ledger="PR-20261208-4058a956", head=head, synthetic=SYNTH, started_utc=t0,
+    res = dict(record=REC, record_sha256=REC_SHA, ledger="PR-20261208-03cddd77", head=head, synthetic=SYNTH, started_utc=t0,
                events_vote=int(len(v)), rows=HR)
     # слова
     m, p2, du = HR["u_main_P1"], HR["u_main_P2"], HR["d_univ_P1"]
