@@ -117,6 +117,16 @@ def build(out):
         g3["dif3"] = g3.Rt_net - g3.R_net
         P["H3_dif"] = series_stat(g3, "dif3")
         P["trail_own"] = series_stat(g3, "Rt_net", with_month=False)
+        # обязательные строки v1.1: без ash; поднят до 3% / за структурой — по трём утверждениям
+        ws = P["worst_seed_H1"]; cs = ctrl[ctrl.seed == ws]
+        mm = g.merge(cs, on=["symbol", "side", "t4"], how="left")
+        mm["dif"] = mm.R_net - mm.c_R
+        mm["dif2"] = mm.R_net - mm.u15_R_net
+        mm["dif3"] = mm.Rt_net - mm.R_net
+        subsets = {"wo_ash": mm[mm.strat_first != "ash"], "clamped3": mm[mm.clamped3], "structural": mm[~mm.clamped3]}
+        P["must_rows"] = {k: dict(H1_own=series_stat(v, "R_net", with_month=False), H1_dif=series_stat(v, "dif"),
+                                  H2_dif=series_stat(v, "dif2"), H3_dif=series_stat(v, "dif3"), n=int(len(v)))
+                          for k, v in subsets.items()}
         res[per] = P
     R["periods"] = res
     # [О3] три строки ряда 15m: взятые события, места без подтверждения, все места
@@ -188,6 +198,46 @@ def secondary(out):
     return S
 
 
+def secondary_more(out):
+    """§8.4, 8.4а, 8.8: d_univ, только real, без макро-окон, счёт на одном депо."""
+    import duckdb
+    from studies.tf4h import portfolio as PF
+    ev = pd.read_parquet(os.path.join(out, "events_outcomes.parquet"))
+    members = pd.read_parquet(os.path.join(out, "members.parquet"))
+    tk = ev[ev.taken].copy()
+    tk["macro"] = PF.macro_mask(tk.t4.to_numpy())
+    real_keys = members[members.kind == "real"][["symbol", "side", "b4"]].drop_duplicates().assign(has_real=True)
+    tk = tk.merge(real_keys, on=["symbol", "side", "b4"], how="left")
+    tk["has_real"] = tk.has_real.fillna(False).astype(bool)
+    snap = duckdb.connect().sql(f"select uid, d_univ from '{T.SETUPS}/snapshot/*.parquet'").df()
+    tk = tk.merge(snap.rename(columns={"uid": "uid_first"}), on="uid_first", how="left")
+    S = {}
+    for per, g in tk.groupby("period"):
+        S[per] = dict(no_macro=series_stat(g[~g.macro], "R_net", with_month=False), macro_share=float(g.macro.mean()),
+                      only_real=series_stat(g[g.has_real], "R_net", with_month=False), real_share=float(g.has_real.mean()),
+                      d_univ=series_stat(g[g.d_univ == 1], "R_net", with_month=False),
+                      d_univ_trail=series_stat(g[g.d_univ == 1], "Rt_net", with_month=False))
+    # счёт на одном депо (без макро-окон)
+    base = tk[~tk.macro]
+    acc = {}
+    fx = pd.DataFrame(dict(t_entry=base.t4, t_exit=base.exit_close, R=base.R_net, side=base.side, symbol=base.symbol,
+                           stopped=base.exit_code.isin([-1, -2])))
+    acc["tf4h_fixed"] = PF.summarize(PF.run(fx.dropna()))
+    trl = pd.DataFrame(dict(t_entry=base.t4, t_exit=base.exit_close_t, R=base.Rt_net, side=base.side, symbol=base.symbol,
+                            stopped=base.exit_code_t == -1))
+    acc["tf4h_trail"] = PF.summarize(PF.run(trl.dropna()))
+    # ряд 15m (fill) — самый ранний сигнал каждого взятого события
+    u = duckdb.connect().sql(f"""select uid, t_entry, t_exit, R_net, closed_by_stop from '{T.SETUPS}/real_u7/real_u7.parquet'
+                                 where row = 'fill' and hz_fits = 1 and exit_code > -7""").df()
+    first = base[["uid_first", "symbol", "side"]].merge(u, left_on="uid_first", right_on="uid")
+    m15 = pd.DataFrame(dict(t_entry=first.t_entry, t_exit=first.t_exit, R=first.R_net, side=first.side,
+                            symbol=first.symbol, stopped=first.closed_by_stop.astype(bool)))
+    m15 = m15[~PF.macro_mask(m15.t_entry.to_numpy())]
+    acc["u15_fill"] = PF.summarize(PF.run(m15.dropna()))
+    S["account_0p5pct"] = acc
+    return S
+
+
 def fmt(x, nd=3):
     return "—" if x is None or (isinstance(x, float) and not np.isfinite(x)) else f"{x:+.{nd}f}" if isinstance(x, float) else str(x)
 
@@ -198,6 +248,7 @@ if __name__ == "__main__":
     a = ap.parse_args()
     R = build(a.out)
     R["secondary"] = secondary(a.out)
+    R["secondary_more"] = secondary_more(a.out)
     json.dump(R, open(os.path.join(a.out, "report.json"), "w"), ensure_ascii=False, indent=1, default=str)
     print(json.dumps({k: R[k] for k in ("n_events_ok", "n_taken", "busy_share", "not_fit", "code_check_stop", "verdicts")},
                      ensure_ascii=False, indent=1, default=str))

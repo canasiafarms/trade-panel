@@ -74,7 +74,7 @@ def merge_events(s):
                regime_d4h=("regime_d4h", "first")).reset_index()
     ev["t4"] = ev.b4 + H4
     ev["period"] = np.where(ev.t4 < P1_END, "P1", "P2")
-    members = s[["uid", "symbol", "side", "b4"]]
+    members = s[["uid", "symbol", "side", "b4", "kind", "strategy", "t_place"]]
     return ev.sort_values(["t4", "symbol", "side"]).reset_index(drop=True), members
 
 
