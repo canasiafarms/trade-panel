@@ -5,6 +5,8 @@ tool_use (live_cohort_bias / data_coverage / get_flows_summary) после --sin
 Пишет: hl_cohort_raw/ДАТА/<символ>.json, etf_raw/ДАТА.json, дозапись hl_cohort_daily.csv (без полей цен),
 hl_collect_log.csv (поздние ответы, нет рынка, смена версии сервера или описания), hl_coin_list.csv, копию таблицы в backup/.
 python studies/positioning/pos2_save.py ДАТА --since ISO --coins BTC,ETH,... [--transcript PATH]
+Запасной путь (журнал сессии не пишется, напр. после перезапуска контейнера): --calls-file F.jsonl --request-utc ISO;
+поля сверяются с суммами и долями самого сервера, расхождение = стоп.
 """
 import argparse, csv, glob, hashlib, json, os, shutil
 import pandas as pd
@@ -47,12 +49,39 @@ def transcript_calls(path, since):
     return out, desc
 
 
+def check_transcribed(calls):
+    """Каждое число ответа участвует в двух проверках сервера: сумма по группам = totals, доли netBias = (L-S)/(L+S)."""
+    for c in calls:
+        r = json.loads(c["response_text"])
+        if c["tool"] == "live_cohort_bias":
+            for k in ["longNotional", "shortNotional", "longCount", "shortCount"]:
+                assert abs(sum(x[k] for x in r["tiers"]) - r["totals"][k]) < 1e-3, (r["coin"], k)
+            for x in r["tiers"]:
+                for a_, b_, k in [("longNotional", "shortNotional", "netBiasByNotional"), ("longCount", "shortCount", "netBiasByCount")]:
+                    L, S = x[a_], x[b_]
+                    assert abs((L - S) / (L + S) - x[k]) < 1e-9, (r["coin"], x["tier"], k)
+        if c["tool"] == "get_flows_summary":
+            assert abs(sum(v["netFlowUsdM"] for v in r["assets"] if v["netFlowUsdM"] is not None) - r["totalUsdM"]) < 1e-6
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("day"); ap.add_argument("--since", required=True); ap.add_argument("--coins", required=True)
-    ap.add_argument("--transcript", default=max(glob.glob("/root/.claude/projects/-home-user/*.jsonl"), key=os.path.getmtime))
+    ap.add_argument("--transcript", default=None)
+    ap.add_argument("--calls-file", default=None,
+                    help="запасной путь, если журнал сессии не пишется: JSONL {tool,args,response}, переписанный моделью; "
+                         "сверка полей по суммам и долям сервера обязательна (иначе стоп)")
+    ap.add_argument("--request-utc", default=None, help="для --calls-file: время запроса")
     a = ap.parse_args()
-    calls, desc = transcript_calls(a.transcript, a.since)
+    if a.calls_file:
+        calls, desc = [], None
+        for line in open(a.calls_file):
+            o = json.loads(line)
+            calls.append(dict(tool=o["tool"], args=o["args"], request_utc=a.request_utc, response_text=json.dumps(o["response"])))
+        check_transcribed(calls)
+    else:
+        tr = a.transcript or max(glob.glob("/root/.claude/projects/-home-user/*.jsonl"), key=os.path.getmtime)
+        calls, desc = transcript_calls(tr, a.since)
     dsha = hashlib.sha256(desc.encode()).hexdigest() if desc else ""
     cov = [c for c in calls if c["tool"] == "data_coverage"]
     ver = json.loads(cov[-1]["response_text"])["server"]["version"] if cov else ""
@@ -68,7 +97,8 @@ def main():
         assert not os.path.exists(p), f"{p} уже есть (дозапись)"
         resp = json.loads(c["response_text"])
         rec = dict(request_utc=c["request_utc"], tool="live_cohort_bias", args=c["args"], server_version=ver,
-                   tool_description_sha256=dsha, response=resp)
+                   tool_description_sha256=dsha, response=resp,
+                   source="transcribed_checked" if a.calls_file else "session_transcript")
         json.dump(rec, open(p, "w"), ensure_ascii=False)
         got.add(coin.upper())
         if c["request_utc"][11:16] > LATE:
@@ -95,7 +125,7 @@ def main():
     if prev is not None and len(prev):
         if prev.server_version.iloc[-1] != ver:
             log.append((a.since, "*", f"смена версии сервера {prev.server_version.iloc[-1]} -> {ver}"))
-        if prev.tool_description_sha256.iloc[-1] != dsha:
+        if dsha and prev.tool_description_sha256.iloc[-1] != dsha:
             log.append((a.since, "*", "смена описания инструмента live_cohort_bias"))
     with open(tp, "a", newline="") as f:
         w = csv.writer(f)
