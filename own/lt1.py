@@ -103,7 +103,7 @@ def path5(sym):
 def shuffle_nogap(sym, ts, o, h, l, c, whole=False):
     """§10а: тела баров log(c/o) с тенями переставлены внутри суток; открытие = прошлое закрытие (гэпов нет)."""
     import zlib
-    rng = np.random.default_rng(zlib.crc32(sym.encode()) + 7)
+    rng = np.random.default_rng(zlib.crc32(sym.encode()) + 7 + 1000 * int(os.environ.get("LT1_PERM", "0")))   # LT1_PERM — другая реализация пути
     ok = np.isfinite(c) & np.isfinite(o)
     body = np.log(c / o)
     top, bot = np.maximum(o, c), np.minimum(o, c)
@@ -792,7 +792,7 @@ def run():
     with ProcessPoolExecutor(PROCS) as ex:
         CJ = pd.concat(list(ex.map(pass2, [(s, g.reset_index(drop=True)) for s, g in J.groupby("sym")])), ignore_index=True)
     v = x[x.vote == 1].copy()
-    tag = f"_synth{SYNTH}" if SYNTH else ""
+    tag = (f"_synth{SYNTH}" + (f"p{os.environ['LT1_PERM']}" if os.environ.get("LT1_PERM") else "")) if SYNTH else ""
     os.makedirs(OUT, exist_ok=True)
     v.to_parquet(os.path.join(OUT, f"lt1_trades{tag}.parquet"), index=False)
     CJ.to_parquet(os.path.join(OUT, f"lt1_controls{tag}.parquet"), index=False)
