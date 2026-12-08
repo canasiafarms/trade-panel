@@ -51,16 +51,24 @@ def load_signals(path=SETUPS):
         tf[s.index.get_indexer(idx)] = C.tradfi_mask(sym, s.loc[idx, "t_decision"].to_numpy())
     s["tradfi"] = tf
     s = s[(s.tradfi == 0) & np.isfinite(s.L) & (s.L > 0) & (s.t_decision < CLOSED)]
+    # v1.1: момент «цена дошла до места» — первое исполнение движка (real_u7, ряд fill: fill_t = закрытие 15m-свечи
+    # первой ступени); у рыночных модулей он равен t_decision. Неисполненные лимитки — место не достигнуто, события нет.
+    f = duckdb.connect().sql(f"""select uid, t_entry as t_place from '{path}/real_u7/real_u7.parquet'
+                                where row = 'fill' and t_entry is not null""").df()
+    s = s.merge(f, on="uid", how="left")
+    s["filled"] = s.t_place.notna()
+    s = s[s.filled & (s.t_place < CLOSED)].copy()
+    s["t_place"] = s.t_place.astype(np.int64)
     return s.reset_index(drop=True)
 
 
 def merge_events(s):
     """Все сигналы монеты и стороны в одной 4h-свече = одно событие; L — у самого раннего (при равенстве — первый uid)."""
     s = s.copy()
-    s["b4"] = (s.t_decision - 1) // H4 * H4
-    s = s.sort_values(["symbol", "side", "b4", "t_decision", "uid"])
+    s["b4"] = (s.t_place - 1) // H4 * H4
+    s = s.sort_values(["symbol", "side", "b4", "t_place", "uid"])
     g = s.groupby(["symbol", "side", "b4"], sort=False)
-    ev = g.agg(uid_first=("uid", "first"), L=("L", "first"), t_first=("t_decision", "first"),
+    ev = g.agg(uid_first=("uid", "first"), L=("L", "first"), t_first=("t_place", "first"),
                strat_first=("strategy", "first"), n_sig=("uid", "size"),
                modules=("strategy", lambda x: ",".join(sorted(set(x)))),
                regime_d4h=("regime_d4h", "first")).reset_index()
@@ -358,11 +366,11 @@ def _sym_seed(sym):
     return int(hashlib.sha256(sym.encode()).hexdigest()[:8], 16)
 
 
-def u15_row(members, taken, path=SETUPS):
-    """§4.3: среднее R_net real_u7 (ряд dec, hz_fits = 1, код > −7) по всем сигналам, слитым в событие."""
+def u15_row(members, taken, path=SETUPS, row="fill"):
+    """§4.3 (v1.1): среднее R_net real_u7 (ряд fill — вход при первом исполнении; dec — вторичный), hz_fits = 1, код > −7."""
     import duckdb
     u = duckdb.connect().sql(f"""select uid, R_net, R_gross, stop_pct from '{path}/real_u7/real_u7.parquet'
-                                 where row = 'dec' and hz_fits = 1 and exit_code > -7""").df()
+                                 where row = '{row}' and hz_fits = 1 and exit_code > -7""").df()
     m = members.merge(u, on="uid", how="inner")
     agg = m.groupby(["symbol", "side", "b4"]).agg(u15_R_net=("R_net", "mean"), u15_R_gross=("R_gross", "mean"),
                                                   u15_stop_pct=("stop_pct", "median"), u15_n=("uid", "size")).reset_index()
