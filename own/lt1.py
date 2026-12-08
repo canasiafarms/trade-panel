@@ -4,7 +4,7 @@ sha256 bfb4f6a9…, журнал PR-20261208-48283888; ревью 27r-fable-revi
     python3 own/lt1.py pre                        # шаги до исходов (§8): цепочка, входы, стопы, пулы — без R
     python3 own/lt1.py test_m0                    # ведение M0 против paper/sim.py на 20 путях
     LT1_RUN=journal python3 own/lt1.py run        # исходы: ночью по BKK, из замороженного коммита
-    LT1_SYNTH=1|2 python3 own/lt1.py run          # синтетика: 1 — как AP1b (с гэпами), 2 — без гэпов (§10а)
+    LT1_SYNTH=1|2 python3 own/lt1.py run          # синтетика: 1 — как AP1b (с гэпами), 2 — без гэпов (§10а), 3 — без гэпов по всей истории
 
 Шорт считается как лонг на «перевёрнутых» ценах x' = −x (h' = −l, l' = −h): пивоты, поглощение и молот зеркалятся сами.
 
@@ -84,6 +84,8 @@ def path5(sym):
         o, h, l, c = shuffle(sym, ts, o, h, l, c)
     elif SYNTH == "2":
         o, h, l, c = shuffle_nogap(sym, ts, o, h, l, c)
+    elif SYNTH == "3":
+        o, h, l, c = shuffle_nogap(sym, ts, o, h, l, c, whole=True)
     fp = os.path.join(FUND, f"{sym}.parquet")
     if os.path.exists(fp):
         f = pd.read_parquet(fp).sort_values("ts")
@@ -98,7 +100,7 @@ def path5(sym):
     return dict(ts=ts, o=o, h=h, l=l, c=c, v=v, med=med, fcum=fcum, al15=al15, atr15=atr15)
 
 
-def shuffle_nogap(sym, ts, o, h, l, c):
+def shuffle_nogap(sym, ts, o, h, l, c, whole=False):
     """§10а: тела баров log(c/o) с тенями переставлены внутри суток; открытие = прошлое закрытие (гэпов нет)."""
     import zlib
     rng = np.random.default_rng(zlib.crc32(sym.encode()) + 7)
@@ -107,7 +109,7 @@ def shuffle_nogap(sym, ts, o, h, l, c):
     top, bot = np.maximum(o, c), np.minimum(o, c)
     uw, lw = np.log(h / top), np.log(bot / l)
     idx = np.flatnonzero(ok)
-    day = ts[idx] // D
+    day = ts[idx] // D if not whole else np.zeros(len(idx), np.int64)     # whole — по всей истории монеты (дрейф дня снят)
     perm = idx.copy()
     for dd in np.unique(day):
         q = np.flatnonzero(day == dd)
