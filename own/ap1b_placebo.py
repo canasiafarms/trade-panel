@@ -16,6 +16,7 @@ import lt1                # noqa: E402
 def main(perms):
     for p in perms:
         os.environ["LT1_PERM"] = str(p)
+        A.k15 = lambda sym: A.pd.DataFrame(columns=["o", "h", "l", "c"]).rename_axis("ts")   # в синтетике 15m-бар Т3 из 5m-пути; klines15 перенесены на ноутбук 08.12
         A.shuffle = lambda sym, ts, o, h, l, c: lt1.shuffle_nogap(sym, ts, o, h, l, c, whole=True, center=True)
         A.OUT = f"/home/user/out_local/ap1b_placebo/p{p}"
         os.makedirs(A.OUT, exist_ok=True)
