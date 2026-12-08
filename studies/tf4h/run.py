@@ -37,6 +37,15 @@ def cmd_geometry(out):
                          notional_to_depo_median_at_1pct=float((0.01 / ok.d).median()) if len(ok) else None,
                          by_module_first={k: int(v) for k, v in ok.strat_first.value_counts().items()},
                          stop_gt8_by_module={k: int(v) for k, v in g[g.status == "stop_gt_8"].strat_first.value_counts().items()})
+    # О4: по модулю (ранний сигнал события) и стороне — доля подтверждений и (close(B) − L)/ATR4h
+    base = geo[geo.status.isin(["ok", "no_confirm", "stop_gt_8"])]
+    t = base.groupby(["period", "strat_first", "side"]).agg(
+        n=("status", "size"), confirm=("status", lambda x: float((x != "no_confirm").mean())),
+        q10=("closeL_atr", lambda x: float(x.quantile(0.1))), q50=("closeL_atr", "median"),
+        q90=("closeL_atr", lambda x: float(x.quantile(0.9)))).reset_index()
+    t.to_csv(os.path.join(out, "confirm_by_module.csv"), index=False)
+    t["flag_stop_rule"] = (t.confirm > 0.95) | (t.confirm < 0.05)
+    summ["confirm_by_module"] = t.to_dict("records")
     json.dump(summ, open(os.path.join(out, "geometry_summary.json"), "w"), ensure_ascii=False, indent=1)
     log(json.dumps(summ, ensure_ascii=False, indent=1))
 

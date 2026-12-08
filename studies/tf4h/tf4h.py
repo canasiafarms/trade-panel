@@ -85,7 +85,8 @@ def bars4h(P):
         np.nanmin(np.where(np.isnan(Ll), np.inf, Ll), 1), Cc[:, -1].copy()
     o4[~complete] = h4[~complete] = l4[~complete] = c4[~complete] = np.nan
     pc = np.r_[np.nan, c4[:-1]]
-    tr = np.nanmax(np.vstack([h4 - l4, np.abs(h4 - pc), np.abs(l4 - pc)]), 0)
+    with np.errstate(invalid="ignore"):
+        tr = np.fmax(np.fmax(h4 - l4, np.abs(h4 - pc)), np.abs(l4 - pc))
     tr[~complete | np.isnan(pc)] = np.nan
     atr = pd.Series(tr).rolling(14, min_periods=14).mean().to_numpy()   # NaN, если в окне есть неполная свеча
     t_open = t0 + np.arange(n4, dtype=np.int64) * H4
@@ -96,7 +97,7 @@ def bars4h(P):
 def geometry_symbol(evs, P, B):
     """Подтверждение и стоп по §4.2 для событий одной монеты. Только данные до t4 включительно."""
     n = len(evs)
-    out = {k: np.full(n, np.nan) for k in ("entry", "S_struct", "d_raw", "d", "stop", "tgt", "atr4")}
+    out = {k: np.full(n, np.nan) for k in ("entry", "S_struct", "d_raw", "d", "stop", "tgt", "atr4", "closeL_atr")}
     st = np.array(["ok"] * n, dtype=object)
     e15 = np.full(n, -1, np.int64)
     i = ((evs.b4.to_numpy(np.int64) - B["t0"]) // H4).astype(np.int64)
@@ -110,6 +111,7 @@ def geometry_symbol(evs, P, B):
         if not np.isfinite(a):
             st[j] = "no_atr"; continue
         en = B["c"][k]
+        out["closeL_atr"][j] = sd[j] * (en - L[j]) / a
         if not sd[j] * (en - L[j]) > 0:
             st[j] = "no_confirm"; continue
         if sd[j] == 1:
