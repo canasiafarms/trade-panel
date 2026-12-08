@@ -55,7 +55,7 @@ def download():
 
 def _build(s):
     d = os.path.join(ROOT, "zips", s)
-    parts = []
+    parts, kinds = [], []
     for f in sorted(os.listdir(d)) if os.path.isdir(d) else []:
         if not f.endswith(".zip"):
             continue
@@ -65,7 +65,14 @@ def _build(s):
         hdr = 0 if first.startswith("open_time") else None
         x = pd.read_csv(io.StringIO(raw), header=hdr, usecols=[0, 1, 2, 3, 4, 5])
         x.columns = ["ts", "o", "h", "l", "c", "v"]
+        x["ts"] = x["ts"].astype("int64")
+        us = bool(x.ts.iloc[0] > 10**14 or x.ts.iloc[-1] > 10**14)       # мкс: по первому и последнему бару файла
+        if us:
+            x["ts"] = x["ts"] // 1000
+        kinds.append(dict(file=f, header=hdr == 0, us=us))
         parts.append(x)
+    os.makedirs(os.path.join(ROOT, "kinds"), exist_ok=True)
+    pd.DataFrame(kinds).to_csv(os.path.join(ROOT, "kinds", f"{s}.csv"), index=False)
     if not parts:
         return s, 0
     k = pd.concat(parts).astype({"ts": "int64"})
