@@ -4,7 +4,7 @@ sha256 bfb4f6a9…, журнал PR-20261208-48283888; ревью 27r-fable-revi
     python3 own/lt1.py pre                        # шаги до исходов (§8): цепочка, входы, стопы, пулы — без R
     python3 own/lt1.py test_m0                    # ведение M0 против paper/sim.py на 20 путях
     LT1_RUN=journal python3 own/lt1.py run        # исходы: ночью по BKK, из замороженного коммита
-    LT1_SYNTH=1|2 python3 own/lt1.py run          # синтетика: 1 — как AP1b (с гэпами), 2 — без гэпов (§10а), 3 — без гэпов по всей истории
+    LT1_SYNTH=1|2 python3 own/lt1.py run          # синтетика: 1 — как AP1b (с гэпами), 2 — без гэпов (§10а), 3 — без гэпов по всей истории, 4 — то же с центрированием тел
 
 Шорт считается как лонг на «перевёрнутых» ценах x' = −x (h' = −l, l' = −h): пивоты, поглощение и молот зеркалятся сами.
 
@@ -86,6 +86,8 @@ def path5(sym):
         o, h, l, c = shuffle_nogap(sym, ts, o, h, l, c)
     elif SYNTH == "3":
         o, h, l, c = shuffle_nogap(sym, ts, o, h, l, c, whole=True)
+    elif SYNTH == "4":
+        o, h, l, c = shuffle_nogap(sym, ts, o, h, l, c, whole=True, center=True)
     fp = os.path.join(FUND, f"{sym}.parquet")
     if os.path.exists(fp):
         f = pd.read_parquet(fp).sort_values("ts")
@@ -100,12 +102,16 @@ def path5(sym):
     return dict(ts=ts, o=o, h=h, l=l, c=c, v=v, med=med, fcum=fcum, al15=al15, atr15=atr15)
 
 
-def shuffle_nogap(sym, ts, o, h, l, c, whole=False):
-    """§10а: тела баров log(c/o) с тенями переставлены внутри суток; открытие = прошлое закрытие (гэпов нет)."""
+def shuffle_nogap(sym, ts, o, h, l, c, whole=False, center=False):
+    """§10а: тела баров log(c/o) с тенями переставлены внутри суток (или по всей истории); открытие = прошлое закрытие (гэпов нет).
+    Тени — множители того же бара: h = max(o,c)·(H/max(O,C)), l = min(o,c)·(L/min(O,C))."""
     import zlib
     rng = np.random.default_rng(zlib.crc32(sym.encode()) + 7 + 1000 * int(os.environ.get("LT1_PERM", "0")))   # LT1_PERM — другая реализация пути
     ok = np.isfinite(c) & np.isfinite(o)
     body = np.log(c / o)
+    if center:      # синтетика 4: снос пути снят, r' = r − ln(mean(exp(r))) по монете
+        okb = np.isfinite(body)
+        body = body - np.log(np.mean(np.exp(body[okb])))
     top, bot = np.maximum(o, c), np.minimum(o, c)
     uw, lw = np.log(h / top), np.log(bot / l)
     idx = np.flatnonzero(ok)
