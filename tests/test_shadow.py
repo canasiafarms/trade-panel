@@ -36,6 +36,28 @@ def test_rules_v1_registry_sha():
         assert R.first_day(r) == "2026-12-08"
 
 
+def test_rt2_registry_and_label(tmp_path, monkeypatch):
+    """Метка RT2 (09.12): файл правила = пакет штаба, первый день 10.12; rt2_prev дня E = rt2 строки E−1, нет строки — None."""
+    import hashlib
+    import pandas as pd
+    from shadow import registry as R, data as Dm
+    r = {x["rule_id"]: x for x in R.RULES}["regime_label_rt2_v1"]
+    raw = open(r["file"], "rb").read()
+    assert hashlib.sha256(raw).hexdigest() == r["sha256"]
+    assert raw == open(Dm.RT2_DIR + "/regime_label_rt2_v1.py", "rb").read()
+    assert R.first_day(r) == "2026-12-10"
+    h = tmp_path / "h.csv"; f = tmp_path / "f.csv"
+    pd.DataFrame(dict(date=["2026-11-29", "2026-11-30"], rt2=[1, 0], rt2_box=[1, 0])).to_csv(h, index=False)
+    pd.DataFrame(dict(date=["2026-12-01"], rt2=[-1], rt2_box=[0])).to_csv(f, index=False)
+    monkeypatch.setattr(Dm, "RT2_HIST", str(h)); monkeypatch.setattr(Dm, "RT2_FWD", str(f))
+    day = lambda d: int(pd.Timestamp(d, tz="UTC").value // 10**6)
+    c = Dm.Ctx.__new__(Dm.Ctx)
+    for d, want in [("2026-11-30", (1, 1)), ("2026-12-01", (0, 0)), ("2026-12-02", (-1, 0)), ("2026-12-03", (None, None))]:
+        c.day = day(d)
+        g = c.regime_rt2()
+        assert (g["rt2_prev"], g["rt2_box_prev"]) == want, d
+
+
 def test_board_ash_synthetic(tmp_path, monkeypatch):
     """Доска ash: до точки печатает только число дней; в точке — Z по дневным разницам правило − контроль."""
     import numpy as np, pandas as pd

@@ -12,6 +12,10 @@ RULES = [
          sha256="a0ba233204c99aca93c3addf8e10deee5a1c2eafd95b8369d903b781e472f2f5", frozen_utc="2026-12-05T19:35:00Z", active_from="2026-12-08"),
     dict(rule_id="ash_long_up_ctrl_v1", file="shadow/rules/ash_long_up_ctrl_v1.py",
          sha256="2b017c017fec4aa3b8fd2238fae0184881397a9ae5b045537b7314f3bbdfea7e", frozen_utc="2026-12-05T19:35:00Z", active_from="2026-12-08"),
+    # метка RT2 (принята Серёгой 09.12.2026 08:17 BKK; пакет reports/phase-plan-2026-12-03/shadow-rules-rt2/, файл перенесён без правок
+    # 09.12); сигналов нет, ворот нет — rt2_prev/rt2_box_prev пишутся в extra строк контекста рядом с rt30_prev
+    dict(rule_id="regime_label_rt2_v1", file="shadow/rules/regime_label_rt2_v1.py",
+         sha256="9758ca8d0ea56abde73ceda6ffda60c98eed65ab3d68e296592fc1e227be4b86", frozen_utc="2026-12-09T01:30:00Z", active_from="2026-12-10"),
 ]
 
 

@@ -144,6 +144,9 @@ def main():
     ctx = Ctx(day_ms)
     reg = ctx.regime() or {}
     out["rt30_prev"] = reg.get("rt30_prev", np.nan)
+    r2 = ctx.regime_rt2()                      # метка RT2 рядом (с 09.12), не ворот
+    out["rt2_prev"] = np.nan if r2["rt2_prev"] is None else r2["rt2_prev"]
+    out["rt2_box_prev"] = np.nan if r2["rt2_box_prev"] is None else r2["rt2_box_prev"]
     out["reg_d4h"] = [btc_regime_at(ctx, int(t)) for t in out.t_signal]
     out["code_hash"] = h
     out["inputs_sha16"] = inputs_hash(a.code)

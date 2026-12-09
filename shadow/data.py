@@ -10,6 +10,8 @@ STEP = {"15m": M15, "1h": H}
 FOLDER = {"15m": "klines15", "1h": "klines"}
 PHASE_HIST = "/mnt/project-files/reports/phase-plan-2026-12-03/map-v1.0/btc-regime-days-v1.0.csv"
 PHASE_FWD = "/mnt/project-files/reports/phase-plan-2026-12-03/map-v1.0/btc-regime-days-forward.csv"
+RT2_DIR = "/mnt/project-files/reports/phase-plan-2026-12-03/shadow-rules-rt2"
+RT2_HIST, RT2_FWD = RT2_DIR + "/btc-rt2-days-v1.csv", RT2_DIR + "/btc-rt2-days-forward.csv"
 
 
 class Ctx:
@@ -82,6 +84,18 @@ class Ctx:
         p = r.loc[self.day - D]
         return dict(rt30_prev=int(p.rt30), rt45_prev=int(p.rt45), rt30_episode=int(p.rt30_episode),
                     box_hi=None if pd.isna(p.box_hi) else float(p.box_hi), box_lo=None if pd.isna(p.box_lo) else float(p.box_lo))
+
+    def regime_rt2(self):
+        """Метка RT2 для дня E: rt2_prev, rt2_box_prev = фаза и «коробка» на закрытии E−1 (rt2 и rt2_box строки E−1). Нет строки — None."""
+        t = pd.read_csv(RT2_HIST, usecols=["date", "rt2", "rt2_box"])
+        if os.path.exists(RT2_FWD):
+            t = pd.concat([t, pd.read_csv(RT2_FWD, usecols=["date", "rt2", "rt2_box"])], ignore_index=True)
+        t["day"] = pd.to_datetime(t["date"], utc=True).dt.as_unit("ms").astype("int64")
+        r = t.set_index("day")
+        if self.day - D not in r.index:
+            return dict(rt2_prev=None, rt2_box_prev=None)
+        p = r.loc[self.day - D]
+        return dict(rt2_prev=int(p.rt2), rt2_box_prev=int(p.rt2_box))
 
     def path(self, sym, tf="15m"):
         """Путь для исходов: сетка без пропусков, накопленный funding (история; вперёд funding неизвестен — 0, флаг)."""

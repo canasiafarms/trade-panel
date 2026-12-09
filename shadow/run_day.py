@@ -100,11 +100,17 @@ def main():
         # метка фазы вперёд: закрытия BTC с 01.12 -> замороженный forward_v1.py (дозапись своего файла)
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         fw = os.path.join(C.ROOT, "vault", "btc_fwd")
-        subprocess.run([sys.executable, os.path.join(root, "tools", "btc_fwd_closes.py"), fw, os.path.join(fw, "closes.csv")], check=True)
+        subprocess.run([sys.executable, os.path.join(root, "tools", "btc_fwd_closes.py"), fw, os.path.join(fw, "closes.csv"),
+                        os.path.join(fw, "ohlc.csv")], check=True)
         r = subprocess.run([sys.executable, "forward_v1.py", os.path.join(fw, "closes.csv")], capture_output=True, text=True,
                            cwd=os.path.dirname(data_mod.PHASE_FWD))
         print(r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-300:])
         assert r.returncode == 0, "forward_v1.py: ошибка, тень не пишется"
+        # метка RT2 вперёд (с 09.12): хай/лой/закрытие BTC с 01.12 -> замороженный forward_rt2.py (дозапись своего файла)
+        r = subprocess.run([sys.executable, "forward_rt2.py", os.path.join(fw, "ohlc.csv")], capture_output=True, text=True,
+                           cwd=data_mod.RT2_DIR)
+        print("rt2:", r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-300:])
+        assert r.returncode == 0, "forward_rt2.py: ошибка, тень не пишется"
         r2 = subprocess.run([sys.executable, "-m", "shadow.daily_fwd"], capture_output=True, text=True, cwd=root)
         print("daily_fwd:", (r2.stdout.strip().splitlines() or [r2.stderr[-300:]])[-1][:300])
         r3 = subprocess.run([sys.executable, "-m", "shadow.engine_day", "--day", dstr_], capture_output=True, text=True, cwd=root)
@@ -116,10 +122,12 @@ def main():
     cm, wt, dstr = commit(), now.strftime("%Y-%m-%dT%H:%M:%SZ"), day.strftime("%Y-%m-%d")
     done_ctx = {(r["day_utc"], r["rule_id"]) for r in old_rows if r["row_type"] == "context"}
     reg = ctx.regime() or {}
+    # RT2 (с 09.12) — в extra строк контекста рядом с rt30_prev: заголовок rows.csv в цепочке хэшей не меняется
+    rt2 = ctx.regime_rt2() if dstr >= "2026-12-10" else {}
     recs = []
     if (dstr, "context") not in done_ctx:
         recs.append(dict(row_type="context", day_utc=dstr, rule_id="context", code_commit=cm, written_utc=wt, **reg,
-                         extra=json.dumps(dict(universe=ctx.universe().sym.tolist()), ensure_ascii=False)))
+                         extra=json.dumps(dict(universe=ctx.universe().sym.tolist(), **rt2), ensure_ascii=False)))
     n_sig = 0
     for r in registry.RULES:
         if dstr < registry.first_day(r) or (dstr, r["rule_id"]) in done_ctx:
@@ -128,7 +136,7 @@ def main():
         s = m.signals(day_ms, ctx)
         s = s[(s.t_decision_ms >= day_ms) & (s.t_decision_ms < day_ms + D)] if len(s) else s
         recs.append(dict(row_type="context", day_utc=dstr, rule_id=r["rule_id"], rule_sha16=r["sha256"][:16], code_commit=cm,
-                         written_utc=wt, **reg, extra=json.dumps(dict(n_signals=int(len(s))))))
+                         written_utc=wt, **reg, extra=json.dumps(dict(n_signals=int(len(s)), **rt2))))
         for x in s.to_dict("records"):
             recs.append(dict(row_type="signal", day_utc=dstr, rule_id=r["rule_id"], rule_sha16=r["sha256"][:16], code_commit=cm,
                              t_decision_utc=pd.Timestamp(int(x["t_decision_ms"]), unit="ms", tz="UTC").strftime("%Y-%m-%d %H:%M"),

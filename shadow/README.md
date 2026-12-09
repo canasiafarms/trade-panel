@@ -32,3 +32,11 @@
 - `engine_outcome.py` — R_net движка по ash лонг дней режима «вверх» вслепую, когда прошёл срок сделок (21 день), файл дня один раз;
   дни не «вверх» — пустой файл без прогона. Вызывается из run_day.
 - `board_ash.py` — доска: до точки (150 / 300 / 451 день «вверх») печатает только число дней; в точке — только Z_Б (правило − контроль, главная) и Z_А (печать).
+
+## Метка RT2 рядом с rt30 (с 09.12.2026)
+Пакет штаба: /mnt/project-files/reports/phase-plan-2026-12-03/shadow-rules-rt2/ (принято Серёгой 09.12 08:17 BKK).
+- tools/btc_fwd_closes.py пишет рядом с closes.csv ohlc.csv (high/low/close дня UTC из тех же 15m BTCUSDT; 30.11 сверяется с историей RT2).
+- run_day после forward_v1.py запускает замороженный forward_rt2.py → btc-rt2-days-forward.csv в папке пакета (дозапись).
+- rt2_prev, rt2_box_prev (rt2 и rt2_box строки E−1) пишутся в extra строк контекста дня с 10.12: заголовок rows.csv
+  в цепочке хэшей не меняется. В файлах engine_signals — колонки rt2_prev, rt2_box_prev.
+- regime_label_rt2_v1 в реестре: sha256 = файл пакета, frozen 09.12 01:30Z, active_from 10.12. Правила на rt30 не тронуты, ворот по RT2 нет.
