@@ -39,7 +39,7 @@ def test_shadow_writes_only_context_before_active_from(tmp_path):
     f = tmp_path / "boom.py"
     f.write_text("def signals(day_ms, ctx):\n    raise RuntimeError('правило вызвано до active_from')\n")
     registry.RULES = [dict(rule_id="boom", file=str(f), sha256=hashlib.sha256(f.read_bytes()).hexdigest(),
-                           frozen_utc="t", active_from="2026-12-08")]
+                           frozen_utc="2026-12-05T19:35:00Z", active_from="2026-12-08")]
     sys.argv = ["x", "--day", "2026-11-20", "--out", str(tmp_path), "--no-download", "--data-end", "2026-11-22"]
     run_day.main()
     rows = pd.read_csv(tmp_path / "rows.csv")
