@@ -61,7 +61,10 @@ def check_transcribed(calls):
                     L, S = x[a_], x[b_]
                     assert abs((L - S) / (L + S) - x[k]) < 1e-9, (r["coin"], x["tier"], k)
         if c["tool"] == "get_flows_summary":
-            assert abs(sum(v["netFlowUsdM"] for v in r["assets"] if v["netFlowUsdM"] is not None) - r["totalUsdM"]) < 1e-6
+            # сервер округляет каждую сумму и итог до 0.1 млн: допуск 0.05 на каждое ненулевое слагаемое и на итог
+            vals = [v["netFlowUsdM"] for v in r["assets"] if v["netFlowUsdM"] is not None]
+            tol = 0.05 * (sum(1 for v in vals if v != 0) + 1) + 1e-9
+            assert abs(sum(vals) - r["totalUsdM"]) <= tol, ("ETF", sum(vals), r["totalUsdM"])
 
 
 def main():
