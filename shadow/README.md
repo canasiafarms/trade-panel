@@ -40,3 +40,6 @@
 - rt2_prev, rt2_box_prev (rt2 и rt2_box строки E−1) пишутся в extra строк контекста дня с 10.12: заголовок rows.csv
   в цепочке хэшей не меняется. В файлах engine_signals — колонки rt2_prev, rt2_box_prev.
 - regime_label_rt2_v1 в реестре: sha256 = файл пакета, frozen 09.12 01:30Z, active_from 10.12. Правила на rt30 не тронуты, ворот по RT2 нет.
+
+## Пауза стратегий с 15.12.2026 (слово Серёги)
+Пока тема не изучена и не собран её мозг — никаких прогонов стратегий. `shadow.run_day` (строки правил, engine_day, engine_outcome) не запускается; ежедневно идёт `shadow/data_day.sh`: свечи, метки фазы BTC (forward_v1, forward_rt2), daily_fwd. Строки ash_long_up_* и движка до 13.12 — устаревшие, файлы не тронуты (reports/panel-2026-12-03/STALE-2026-12-15.md).
