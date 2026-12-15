@@ -12,7 +12,7 @@ import glob, math, os, re
 import numpy as np, pandas as pd
 import duckdb
 from scipy import stats
-from . import config as C, ledger as L, phase as PH, structure as ST
+from . import config as C, ledger as L, phase as PH, structure as ST, dxy as DX
 
 H = 3_600_000
 SPLIT = "2024-01-01"     # два периода разведки: 2021–2023 и 2024–11.2026
@@ -36,6 +36,8 @@ class Panel:
         inner = f"SELECT * FROM read_parquet({files!r}, union_by_name=true)"
         ph = PH.find(panel_dir, C.PANEL, C.DURABLE)   # фаза BTC v1.0 «в моменте» (f_rt30 ...), см. panel/phase.py
         inner = PH.hourly_select(ph).format(inner=inner) if ph else inner
+        dx = DX.find(panel_dir, C.PANEL, C.DURABLE)   # DXY (f_dxy*), см. panel/dxy.py
+        inner = DX.hourly_select(dx).format(inner=inner) if dx else inner
         sd = ST.find(panel_dir, C.PANEL, C.DURABLE)   # структура v0.2 (f_st_*), см. panel/structure.py
         self._views(inner, ST.hourly_select(sd) if sd else None)
         if not final:   # страховка: открытая панель не должна содержать закрытый период
@@ -74,6 +76,8 @@ class DailyPanel(Panel):
         inner = f"SELECT *, day AS ts, d_btc_struct AS f_btc_regime FROM read_parquet('{path}')"
         ph = PH.find(os.path.dirname(path), C.PANEL, C.DURABLE)
         inner = PH.daily_select(ph).format(inner=inner) if ph else inner
+        dx = DX.find(os.path.dirname(path), C.PANEL, C.DURABLE)
+        inner = DX.daily_select(dx).format(inner=inner) if dx else inner
         sd = ST.find(os.path.dirname(path), C.PANEL, C.DURABLE)
         self._views(inner, ST.daily_select(sd) if sd else None)
         mx = self.con.execute("SELECT max(ts) FROM p").fetchone()[0]
@@ -365,6 +369,9 @@ def enrich(signals, t_col="t_decision", sym_col="sym", hourly=True, daily=True, 
         ph = PH.find(os.path.dirname(dp), C.PANEL, C.DURABLE)
         if ph:
             src = PH.daily_select(ph).format(inner=src)
+        dx = DX.find(os.path.dirname(dp), C.PANEL, C.DURABLE)
+        if dx:
+            src = DX.daily_select(dx).format(inner=src)
         sd = ST.find(os.path.dirname(dp), C.PANEL, C.DURABLE)
         if sd:
             src = ST.daily_select(sd).format(inner=src)
