@@ -113,7 +113,7 @@ def main():
         lag = (pd.Timestamp(c["request_utc"]) - pd.Timestamp(resp.get("asOf"))).total_seconds() if resp.get("asOf") else None
         if lag is not None and abs(lag) > 60:
             log.append((c["request_utc"], coin, f"снимок asOf отстаёт от запроса на {lag:.0f} с"))
-    for coin in a.coins.split(","):
+    for coin in ([] if a.coins in ("", "-") else a.coins.split(",")):   # "-" = только ETF (с 16.12 Coinversa не собираем)
         if coin.upper() not in got:
             log.append((a.since, coin, "нет ответа (пропуск)"))
     etf = [c for c in calls if c["tool"] == "get_flows_summary"]
