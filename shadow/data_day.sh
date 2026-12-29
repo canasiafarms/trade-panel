@@ -13,4 +13,4 @@ FW=$(python3 -c 'import panel.config as C, os; print(os.path.join(C.ROOT, "vault
 python3 tools/btc_fwd_closes.py "$FW" "$FW/closes.csv" "$FW/ohlc.csv"
 (cd "$(python3 -c 'import os, shadow.data as d; print(os.path.dirname(d.PHASE_FWD))')" && python3 forward_v1.py "$FW/closes.csv" | tail -1)
 (cd "$(python3 -c 'import shadow.data as d; print(d.RT2_DIR)')" && python3 forward_rt2.py "$FW/ohlc.csv" | tail -1)
-python3 -W ignore -m shadow.daily_fwd | tail -1
+python3 -W ignore -m shadow.daily_fwd | tail -2   # 2 строки: иначе не видно «неполный день»
